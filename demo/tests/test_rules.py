@@ -18,11 +18,22 @@ preconditions:
 cases:
   - id: TC-1
     title: 示例
+    original:
+      操作步骤: |
+        1.打开页面
+        2.点击按钮
+      期望结果: |
+        1.标题正确，按钮可见
+        2.弹出提示
     preconditions: [已打开页面]
     steps:
       - action: 打开页面
+        from: [1, 2]
         checks: [标题正确, 按钮可见]
 """
+
+# 原文有 2 条，翻译只覆盖了第 1 条
+SPEC_MISSING = SPEC.replace("from: [1, 2]", "from: [1]")
 
 GOOD = '''
 import pytest
@@ -48,12 +59,14 @@ SCENARIOS = {
     "前提条件的 fixture 没用上": (GOOD.replace("(app, ev)", "(page, ev)").replace("app.", "page."),
                          None, 4, "要用 fixture app 建立"),
     "套件清单里有不存在的编号": (GOOD, "cases: [TC-1, TC-404]\n", 4, "TC-404"),
+    "原文第 2 条没被翻译覆盖": (GOOD, None, 4, "原文第 2 条没有被任何步骤覆盖", SPEC_MISSING),
+    "from 引用了原文里没有的条目": (GOOD, None, 4, "原文里没有这一条", SPEC.replace("from: [1, 2]", "from: [1, 2, 9]")),
 }
 
 
-def collect(tmp_path: Path, code: str, suite: str | None):
+def collect(tmp_path: Path, code: str, suite: str | None, spec: str = SPEC):
     (tmp_path / "specs").mkdir()
-    (tmp_path / "specs" / "s.yaml").write_text(SPEC, encoding="utf-8")
+    (tmp_path / "specs" / "s.yaml").write_text(spec, encoding="utf-8")
     (tmp_path / "conftest.py").write_text('pytest_plugins = ["evidence_kit.plugin"]\n', encoding="utf-8")
     (tmp_path / "test_x.py").write_text(textwrap.dedent(code), encoding="utf-8")
     args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--collect-only"]
@@ -67,7 +80,7 @@ def collect(tmp_path: Path, code: str, suite: str | None):
 
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_rule(tmp_path, name):
-    code, suite, want_rc, needle = SCENARIOS[name]
-    rc, out = collect(tmp_path, code, suite)
+    code, suite, want_rc, needle, *spec = SCENARIOS[name]
+    rc, out = collect(tmp_path, code, suite, *spec)
     assert rc == want_rc, out
     assert needle in out, out

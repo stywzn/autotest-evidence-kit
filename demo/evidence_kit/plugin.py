@@ -73,21 +73,49 @@ def load_specs(spec_dir: Path) -> dict:
             if not cid or cid in cases:
                 problems.append(f"{f.name}：用例编号为空或重复（{cid}）")
                 continue
-            checkpoints = {}  # 监测点编号 = 步骤号.序号，例如第 2 步的第 1 条预期 → "2.1"
+            where = f"{f.name} {cid}"
+            original = dict(c.get("original") or {})
+            ops, exps = _numbered(original.get("操作步骤")), _numbered(original.get("期望结果"))
+            if not original:
+                problems.append(f"{where}：没有附原文（original），没法检查翻译有没有漏")
+            checkpoints, covered = {}, set()  # 监测点编号 = 步骤号.序号：第 2 步的第 1 条预期 → "2.1"
             for si, s in enumerate(c.get("steps") or [], 1):
                 action, checks = s.get("action"), s.get("checks") or []
+                src = s.get("from") or []
+                src = [src] if isinstance(src, int) else list(src)
                 if not action or not checks:
-                    problems.append(f"{f.name} {cid} 第 {si} 步：要有 action 和至少一条 checks")
+                    problems.append(f"{where} 第 {si} 步：要有 action 和至少一条 checks")
                     continue
+                if original and not src:
+                    problems.append(f"{where} 第 {si} 步：没写 from（这一步来自原文第几条）")
+                for n in src:
+                    if n not in ops and n not in exps:
+                        problems.append(f"{where} 第 {si} 步：from 引用了原文第 {n} 条，原文里没有这一条")
+                covered |= set(src)
                 for ci, text in enumerate(checks, 1):
-                    checkpoints[f"{si}.{ci}"] = {"step": si, "action": str(action), "expect": str(text)}
+                    checkpoints[f"{si}.{ci}"] = {"step": si, "action": str(action), "expect": str(text),
+                                                 "from": src}
+            missing = sorted((set(ops) | set(exps)) - covered)
+            if missing:
+                problems.append(f"{where}：原文第 {'、'.join(map(str, missing))} 条没有被任何步骤覆盖（翻译漏了）")
             if not checkpoints:
-                problems.append(f"{f.name} {cid}：没有步骤")
+                problems.append(f"{where}：没有步骤")
             cases[cid] = {"id": cid, "title": c.get("title", ""), "spec_file": f.name,
-                          "original": dict(c.get("original") or {}),
+                          "original": original,
+                          "original_items": {"操作步骤": ops, "期望结果": exps},
                           "preconditions": list(c.get("preconditions") or []),
                           "checkpoints": checkpoints}
     return {"cases": cases, "vocab": vocab, "problems": problems}
+
+
+def _numbered(text) -> dict[int, str]:
+    """原文里「1.xxx」「2、xxx」这样编号的行 → {1: "xxx", 2: "xxx"}。"""
+    items = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r"\s*(\d+)\s*[.、．)）]\s*(.*)", line)
+        if m:
+            items[int(m.group(1))] = m.group(2).strip()
+    return items
 
 
 def _specs(config) -> dict:

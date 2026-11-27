@@ -3,6 +3,7 @@
 #   original       原始用例原文，一字不改（报告里和翻译结果并排展示，评审对照用）
 #   preconditions  只能用 _preconditions.yaml 里登记过的说法
 #   steps          每一步一个 action（做什么）+ 若干 checks（做完立刻看什么，必须能判定）
+#   from           这一步来自原文第几条（操作步骤 / 期望结果的编号）；原文每一条都必须被覆盖
 #   监测点编号      自动生成：第 2 步第 1 条 check → "2.1"，截图文件 → 02-01.png
 #   带 # 的文字要加引号，否则 YAML 会把 # 后面当注释
 # 评审顺序：验证者先审这份文件（意图对不对），再看报告里的截图（结果对不对），不用读代码。
@@ -20,12 +21,15 @@ cases:
     preconditions: [已打开用例管理页面，且是已确认版本]
     steps:
       - action: 查看「新建用例」区域
+        from: [1]
         checks: [新建表单可见]
       - action: 用例名填「新建-冒烟」，优先级选 P0，点「保存」
+        from: [1]
         checks:
           - 提示「已保存：新建-冒烟」
           - 用例库列表里出现「新建-冒烟」
       - action: 查询用例库数据
+        from: [1]
         checks: [有且只有一条「新建-冒烟」，优先级 P0]
 
   - id: TC-002
@@ -40,6 +44,7 @@ cases:
     preconditions: [已打开用例管理页面，且是已确认版本, 用例库里已有一条预置用例]
     steps:
       - action: 在「搜索」里输入预置用例的名称
+        from: [1]
         checks:
           - 列表只剩 1 行
           - 剩下的这一行就是预置用例
@@ -56,8 +61,10 @@ cases:
     preconditions: [已打开用例管理页面，且是已确认版本]
     steps:
       - action: 打开首页
+        from: [1]
         checks: [页面标题是「用例管理」]
       - action: 等用例库加载
+        from: [1]
         checks: [列表有 3 条初始用例]
 
   - id: TC-004
@@ -74,10 +81,13 @@ cases:
     preconditions: [已打开用例管理页面，且是已确认版本, 用例库里已有一条预置用例]
     steps:
       - action: 点预置用例那一行的「删除」
+        from: [1]
         checks: [弹出确认框，文案里有用例名]
       - action: 点「确认删除」
+        from: [2]
         checks: [列表里没有这一行]
       - action: 查询用例库数据
+        from: [2]
         checks: [用例库里没有这一条]
 
   - id: TC-005
@@ -92,6 +102,7 @@ cases:
     preconditions: [已打开用例管理页面，且是已确认版本]
     steps:
       - action: 点用例名「登录-正确密码」
+        from: [1]
         checks:
           - "地址跳转到 #/case/101"
           - 详情区显示「登录-正确密码」
