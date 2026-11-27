@@ -1,0 +1,10 @@
+# 截图和报告是运行产物，不进 git：放 CI 制品 / 对象存储 / 平台报告包里，git 只放代码和形式化用例
+out/
+evidence-out/
+site/
+dist/
+naive-*.png
+test-results/
+__pycache__/
+*.pyc
+.venv/

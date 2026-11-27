@@ -1,0 +1,87 @@
+# 每次推送：框架自测 → 冒烟 → 回归 → 同版本重跑比对 → 注入缺陷必须失败 → 未确认版本必须中止
+# → 代码生成多级报告 → 发布到 GitHub Pages。任何一步不符合预期，整条流水线失败、不发布。
+name: 证据报告
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        working-directory: demo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖和浏览器（--with-deps 会装 fonts-wqy-zenhei，中文截图不会变方块）
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: 框架自测：不合规的用例写法在运行前被拦住
+        run: pytest tests -q
+
+      - name: 框架 + 冒烟套件
+        run: pytest --suite suites/smoke.yaml --evidence-dir out/smoke
+
+      - name: 框架 + 回归套件
+        run: pytest --suite suites/regression.yaml --evidence-dir out/regression
+
+      - name: 同一版本再跑一轮回归：结论和每张截图都必须一致
+        run: |
+          pytest --suite suites/regression.yaml --evidence-dir out/regression-again -q
+          python tools/compare_runs.py out/regression out/regression-again
+
+      - name: 注入缺陷：用例必须能发现（这一步通过 = 用例确实失败了）
+        run: |
+          if pytest --suite suites/smoke.yaml --app-bug wrong_text --evidence-dir out/smoke-bug \
+               --run-title "冒烟 · 注入缺陷：保存提示文案错（应失败）"; then
+            echo "::error::注入了缺陷，冒烟却全过了：监测点没测到东西"; exit 1
+          fi
+          if pytest --suite suites/regression.yaml --app-bug no_nav --evidence-dir out/regression-bug \
+               --run-title "回归 · 注入缺陷：点用例名不跳转（应失败）"; then
+            echo "::error::注入了缺陷，回归却全过了：监测点没测到东西"; exit 1
+          fi
+
+      - name: 未确认版本：整轮必须中止，不出结论
+        run: |
+          set +e
+          pytest --suite suites/smoke.yaml --app-bug new_version --evidence-dir out/version -q
+          code=$?
+          set -e
+          test "$code" = 3 || { echo "::error::被测版本不对却没有中止（退出码 $code）"; exit 1; }
+
+      - name: 生成报告（代码从 run.json / manifest.json 生成，不经过 AI）
+        run: python -m evidence_kit.report out/smoke out/regression out/smoke-bug out/regression-bug -o site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: demo/site
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

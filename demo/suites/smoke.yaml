@@ -1,0 +1,4 @@
+# 冒烟套件 = 一份用例编号清单。跑：pytest --suite suites/smoke.yaml
+# 清单里的编号找不到对应代码会直接报错，防止删了用例套件悄悄变小。
+name: 冒烟
+cases: [TC-003, TC-001]

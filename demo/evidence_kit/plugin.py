@@ -1,0 +1,267 @@
+"""evidence-kit 的 pytest 插件：框架层公共的 setup / teardown 和规则都在这里。
+
+测试项目根目录的 conftest.py 写一行就接入（相当于 import 一套 SDK）：
+
+    pytest_plugins = ["evidence_kit.plugin"]
+
+接入后得到：
+  @pytest.mark.case("TC-001")   用例代码对应哪条形式化用例（specs/*.yaml）
+  ev                            监测点证据；teardown 时按形式化用例对账、写 manifest.json
+  --suite x.yaml                只跑清单里的用例：框架 + 冒烟套件 / 框架 + 回归套件
+  --evidence-dir DIR            证据输出目录（默认 evidence-out）
+  --run-title TEXT              报告上显示的这一轮的名字
+收集阶段（还没运行）检查：形式化用例存在、代码里的监测点和用例一一对应、
+前提条件已登记且用了对应 fixture、编号不重复、
+没有绕过 ev 的写法（直接 expect / 截图 / 固定等待 / 跳过 / 裸 assert）。
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import platform
+import re
+import time
+from collections import Counter
+from pathlib import Path
+
+import pytest
+import yaml
+
+from .evidence import Evidence
+from .lint import checkpoint_calls, lint_case_file
+
+SCHEMA_VERSION = 1  # run.json / manifest.json 的格式版本：平台适配层按它解析
+
+_RESULTS = pytest.StashKey[dict]()
+_META = pytest.StashKey[dict]()
+_SPECS = pytest.StashKey[dict]()
+_CODE = pytest.StashKey[dict]()
+
+
+def pytest_addoption(parser):
+    group = parser.getgroup("evidence-kit")
+    group.addoption("--suite", help="套件清单（yaml）：只运行清单里列出的用例编号")
+    group.addoption("--evidence-dir", default="evidence-out", help="截图证据和清单的输出目录")
+    group.addoption("--run-title", default=None, help="报告上显示的这一轮的名字")
+    parser.addini("evidence_specs", "形式化用例所在目录（相对 rootdir）", default="specs")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "case(id): 这段代码实现的是哪条形式化用例")
+    config.stash[_RESULTS] = {}
+    config.stash[_CODE] = {}
+    config.stash[_META] = {"suite": None, "t0": time.time(), "env": {},
+                           "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def add_run_info(config, **info):
+    """项目层把被测版本等信息记进 run.json（报告首页会显示）。"""
+    config.stash[_META]["env"].update(info)
+
+
+# ---- 形式化用例 ----
+
+def load_specs(spec_dir: Path) -> dict:
+    """读 specs 目录下所有 yaml：cases 是用例列表，preconditions 是前提条件词表。"""
+    cases, vocab, problems = {}, {}, []
+    for f in sorted(spec_dir.rglob("*.yaml")):
+        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        vocab.update(data.get("preconditions") or {})
+        for c in data.get("cases") or []:
+            cid = str(c.get("id", ""))
+            if not cid or cid in cases:
+                problems.append(f"{f.name}：用例编号为空或重复（{cid}）")
+                continue
+            checkpoints = {}  # 监测点编号 = 步骤号.序号，例如第 2 步的第 1 条预期 → "2.1"
+            for si, s in enumerate(c.get("steps") or [], 1):
+                action, checks = s.get("action"), s.get("checks") or []
+                if not action or not checks:
+                    problems.append(f"{f.name} {cid} 第 {si} 步：要有 action 和至少一条 checks")
+                    continue
+                for ci, text in enumerate(checks, 1):
+                    checkpoints[f"{si}.{ci}"] = {"step": si, "action": str(action), "expect": str(text)}
+            if not checkpoints:
+                problems.append(f"{f.name} {cid}：没有步骤")
+            cases[cid] = {"id": cid, "title": c.get("title", ""), "spec_file": f.name,
+                          "original": dict(c.get("original") or {}),
+                          "preconditions": list(c.get("preconditions") or []),
+                          "checkpoints": checkpoints}
+    return {"cases": cases, "vocab": vocab, "problems": problems}
+
+
+def _specs(config) -> dict:
+    if _SPECS not in config.stash:
+        config.stash[_SPECS] = load_specs(config.rootpath / config.getini("evidence_specs"))
+    return config.stash[_SPECS]
+
+
+def case_info(item) -> dict | None:
+    marker = item.get_closest_marker("case")
+    if marker is None:
+        return None
+    return _specs(item.config)["cases"].get(str(marker.args[0]), {"id": str(marker.args[0]), "missing": True})
+
+
+def load_suite(path: Path, _chain: tuple = ()) -> tuple[str, list[str]]:
+    """读套件清单。include 可以叠加别的清单：回归 = 冒烟 + 更多。"""
+    path = path.resolve()
+    if path in _chain:
+        raise pytest.UsageError(f"套件清单循环引用：{path}")
+    spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    ids: list[str] = []
+    for inc in spec.get("include") or []:
+        ids += load_suite(path.parent / inc, (*_chain, path))[1]
+    ids += [str(c) for c in spec.get("cases") or []]
+    return spec.get("name", path.stem), list(dict.fromkeys(ids))
+
+
+def pytest_collection_modifyitems(session, config, items):
+    specs = _specs(config)
+    problems, owners, linted = list(specs["problems"]), {}, set()
+    for item in items:
+        info = case_info(item)
+        if info is None:
+            continue
+        cid = info["id"]
+        if info.get("missing"):
+            problems.append(f"{item.nodeid}：形式化用例 {cid} 在 specs 里找不到")
+            continue
+        if cid in owners:
+            problems.append(f"用例 {cid} 被两段代码实现：{owners[cid]} 和 {item.nodeid}")
+        owners[cid] = item.nodeid
+        if "ev" not in item.fixturenames:
+            problems.append(f"{item.nodeid}：用例代码必须用 ev 记录监测点")
+        for pre in info["preconditions"]:
+            fixture = specs["vocab"].get(pre)
+            if fixture is None:
+                problems.append(f"{cid}：前提条件「{pre}」没在词表里登记（specs 的 preconditions）")
+            elif fixture not in item.fixturenames:
+                problems.append(f"{cid}：前提条件「{pre}」要用 fixture {fixture} 建立，代码里没用")
+        if item.path not in linted:
+            linted.add(item.path)
+            problems += lint_case_file(Path(item.path))
+        problems += _match_checkpoints(item, info)
+
+    suite = config.getoption("--suite")
+    if suite:
+        name, wanted = load_suite(Path(suite))
+        missing = [w for w in wanted if w not in owners]
+        if missing:
+            problems.append(f"套件 {suite} 里这些编号没有对应的用例代码：{', '.join(missing)}")
+        order = {cid: i for i, cid in enumerate(wanted)}
+        keep = [i for i in items if (case_info(i) or {}).get("id") in order]
+        keep.sort(key=lambda i: order[case_info(i)["id"]])
+        config.hook.pytest_deselected(items=[i for i in items if i not in keep])
+        items[:] = keep
+        config.stash[_META]["suite"] = name
+
+    if problems:
+        raise pytest.UsageError("用例不符合框架约定：\n  " + "\n  ".join(problems))
+
+
+def _match_checkpoints(item, info) -> list[str]:
+    """运行前静态对账：代码里的 ev.check* 编号和形式化用例的监测点必须一一对应。"""
+    path = Path(item.path)
+    calls, problems = checkpoint_calls(path, item.originalname)
+    cps = info["checkpoints"]
+    seen = Counter(cp for cp, _ in calls)
+    # 记下「监测点 → 代码行」和用例函数源码，报告里能从文字一路追到代码
+    try:
+        lines, start = inspect.getsourcelines(item.function)
+    except (OSError, TypeError):
+        lines, start = [], 0
+    item.config.stash[_CODE][info["id"]] = {
+        "file": path.relative_to(item.config.rootpath).as_posix(),
+        "refs": {cp: line for cp, line in reversed(calls)},
+        "source": "".join(lines), "start": start}
+    for cp, spec in cps.items():
+        if seen[cp] == 0:
+            problems.append(f"{info['id']} 监测点 {cp}（{spec['expect']}）：代码里没有对应的 ev.check")
+    for cp, line in calls:
+        if cp not in cps:
+            problems.append(f"{path.name}:{line} {info['id']} 没有监测点 {cp}（只有 {', '.join(cps)}）")
+        elif seen[cp] > 1:
+            problems.append(f"{path.name}:{line} 监测点 {cp} 检查了 {seen[cp]} 次：一个监测点只对应一次检查、一张截图")
+    return list(dict.fromkeys(problems))
+
+
+# ---- 公共 setup / teardown ----
+
+@pytest.fixture
+def ev(page, request):
+    """setup：按形式化用例建证据收集器；teardown：对账、补「未执行」、证据不全就判失败。"""
+    info = case_info(request.node)
+    if info is None or info.get("missing"):
+        pytest.fail("ev 只能用在带 @pytest.mark.case(...) 且有形式化用例的代码里", pytrace=False)
+    meta = request.config.stash[_META]
+    browser = page.context.browser
+    if browser and "browser" not in meta:
+        meta["browser"] = f"{browser.browser_type.name} {browser.version}"
+    outdir = Path(request.config.getoption("--evidence-dir")) / _safe(info["id"])
+    evidence = Evidence(page, outdir, info["checkpoints"])
+    request.node._ek_evidence = evidence
+    yield evidence
+
+    call = getattr(request.node, "_ek_rep_call", None)
+    failed = bool(call and call.failed)
+    if failed:
+        lines = [s[1:].strip() for s in call.longreprtext.splitlines() if s.startswith("E ")]
+        evidence.capture_failure(lines[0] if lines else "用例出错")
+    problems = evidence.audit(failed)
+    request.node._ek_problems = problems
+    if problems and not failed:
+        pytest.fail("证据不完整：\n  " + "\n  ".join(problems), pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    rep = yield
+    setattr(item, f"_ek_rep_{rep.when}", rep)
+    info = case_info(item)
+    if info is None or info.get("missing"):
+        return rep
+    res = item.config.stash[_RESULTS].setdefault(info["id"], {
+        "schema_version": SCHEMA_VERSION, **info, "nodeid": item.nodeid,
+        "code": item.config.stash[_CODE].get(info["id"], {}),
+        "outcome": "通过", "error": None, "duration": 0.0})
+    res["duration"] = round(res["duration"] + rep.duration, 2)
+    if rep.failed and res["outcome"] == "通过":
+        res["outcome"] = {"setup": "出错", "call": "失败"}.get(rep.when, "证据不完整")
+        res["error"] = (call.excinfo.exconly() if call.excinfo else rep.longreprtext)[-1500:]
+    if rep.when == "teardown":
+        evidence = getattr(item, "_ek_evidence", None)
+        res["problems"] = getattr(item, "_ek_problems", [])
+        res["records"] = evidence.records if evidence else []
+        outdir = Path(item.config.getoption("--evidence-dir")) / _safe(info["id"])
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "manifest.json").write_text(
+            json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rep
+
+
+def pytest_sessionfinish(session, exitstatus):
+    config = session.config
+    results = config.stash.get(_RESULTS, {})
+    if not results:
+        return
+    meta = config.stash[_META]
+    outdir = Path(config.getoption("--evidence-dir"))
+    outdir.mkdir(parents=True, exist_ok=True)
+    run = {
+        "schema_version": SCHEMA_VERSION,
+        "title": config.getoption("--run-title") or meta["suite"] or "全部用例",
+        "suite": meta["suite"],
+        "started": meta["started"],
+        "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "seconds": round(time.time() - meta["t0"], 1),
+        "env": {**meta["env"], "浏览器": meta.get("browser", ""),
+                "Python": platform.python_version(),
+                "代码提交": os.environ.get("GITHUB_SHA", "")[:7] or "本地"},
+        "cases": [{k: v for k, v in r.items() if k != "records"} for r in results.values()],
+    }
+    (outdir / "run.json").write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _safe(text: str) -> str:
+    return re.sub(r"[^\w.-]+", "_", text)

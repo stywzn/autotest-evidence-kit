@@ -1,0 +1,73 @@
+"""框架自测：写法不合规的用例必须在运行前（收集阶段）被拦住。不启动浏览器，几秒跑完。
+
+    pytest tests -q
+"""
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+
+SPEC = """
+preconditions:
+  已打开页面: app
+cases:
+  - id: TC-1
+    title: 示例
+    preconditions: [已打开页面]
+    steps:
+      - action: 打开页面
+        checks: [标题正确, 按钮可见]
+"""
+
+GOOD = '''
+import pytest
+
+@pytest.mark.case("TC-1")
+def test_ok(app, ev):
+    ev.check("1.1", app.locator("h1"), text="标题")
+    ev.check("1.2", app.locator("button"), visible=True)
+'''
+
+LAST = 'visible=True)\n'
+
+SCENARIOS = {
+    "合规写法能通过": (GOOD, None, 0, "1 test collected"),
+    "少一个监测点": (GOOD.replace('    ev.check("1.2", app.locator("button"), visible=True)\n', ""),
+                None, 4, "1.2（按钮可见）：代码里没有对应的 ev.check"),
+    "同一个监测点检查两次": (GOOD.replace('"1.2"', '"1.1"'), None, 4, "检查了 2 次"),
+    "多一个用例里没有的监测点": (GOOD.replace(LAST, LAST + '    ev.check("1.3", app.locator("p"), visible=True)\n'),
+                     None, 4, "没有监测点 1.3"),
+    "绕过 ev 自己截图、裸 assert": (GOOD.replace(LAST, LAST + '    app.screenshot(path="x.png")\n    assert True\n'),
+                          None, 4, "裸 assert"),
+    "监测点编号不是字面量": (GOOD.replace('"1.2"', 'f"1.{2}"'), None, 4, "要写成字面量"),
+    "前提条件的 fixture 没用上": (GOOD.replace("(app, ev)", "(page, ev)").replace("app.", "page."),
+                         None, 4, "要用 fixture app 建立"),
+    "套件清单里有不存在的编号": (GOOD, "cases: [TC-1, TC-404]\n", 4, "TC-404"),
+}
+
+
+def collect(tmp_path: Path, code: str, suite: str | None):
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs" / "s.yaml").write_text(SPEC, encoding="utf-8")
+    (tmp_path / "conftest.py").write_text('pytest_plugins = ["evidence_kit.plugin"]\n', encoding="utf-8")
+    (tmp_path / "test_x.py").write_text(textwrap.dedent(code), encoding="utf-8")
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--collect-only"]
+    if suite:
+        (tmp_path / "suite.yaml").write_text(suite, encoding="utf-8")
+        args += ["--suite", "suite.yaml"]
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
+    r = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
+    return r.returncode, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_rule(tmp_path, name):
+    code, suite, want_rc, needle = SCENARIOS[name]
+    rc, out = collect(tmp_path, code, suite)
+    assert rc == want_rc, out
+    assert needle in out, out

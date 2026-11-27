@@ -1,0 +1,58 @@
+"""用例代码：每个函数实现 specs/case_lib.yaml 里的一条形式化用例。
+
+规则（框架在运行前就会检查）：
+  - @pytest.mark.case 指向形式化用例编号
+  - 每个监测点恰好一次 ev.check* 调用，编号写字面量
+  - 前提条件用对应的 fixture 建立
+  - 不直接 expect / 截图 / 固定等待 / 跳过 / 裸 assert
+"""
+import re
+
+import pytest
+
+from steps import case_row, create_case, query_case_lib
+
+
+@pytest.mark.case("TC-001")
+def test_create_case(app, ev):
+    name = "新建-冒烟"
+    ev.check("1.1", app.locator("#form"), visible=True)
+
+    create_case(app, name, "P0")
+    ev.check("2.1", app.get_by_role("status"), text=f"已保存：{name}")
+    ev.check("2.2", case_row(app, name), visible=True)
+
+    ev.check_data("3.1", "用例库查询结果", query_case_lib(app),
+                  lambda c: c["name"] == name and c["priority"] == "P0")
+
+
+@pytest.mark.case("TC-002")
+def test_search(app, ev, seeded_case):
+    app.get_by_label("搜索").fill(seeded_case)
+    ev.check("1.1", app.locator("#cases tbody tr"), count=1, focus=app.locator("#cases"))
+    ev.check("1.2", case_row(app, seeded_case), visible=True)
+
+
+@pytest.mark.case("TC-003")
+def test_home(app, ev):
+    ev.check("1.1", app.locator("#title"), text="用例管理")
+    ev.check("2.1", app.locator("#cases tbody tr"), count=3, focus=app.locator("#cases"))
+
+
+@pytest.mark.case("TC-004")
+def test_delete(app, ev, seeded_case):
+    case_row(app, seeded_case).get_by_role("button", name="删除").click()
+    ev.check("1.1", app.locator("#confirm-text"), contains=seeded_case)
+
+    app.get_by_role("button", name="确认删除").click()
+    ev.check("2.1", case_row(app, seeded_case), visible=False, focus=app.locator("#cases"))
+
+    ev.check_data("3.1", "用例库查询结果", query_case_lib(app),
+                  lambda c: c["name"] == seeded_case, count=0)
+
+
+@pytest.mark.case("TC-005")
+def test_open_detail(app, ev):
+    app.get_by_role("link", name="登录-正确密码").click()
+    ev.check_url("1.1", app, re.compile(r"#/case/101$"), focus=app.locator("#detail"))
+    ev.check("1.2", app.locator("#detail-name"), text="登录-正确密码")

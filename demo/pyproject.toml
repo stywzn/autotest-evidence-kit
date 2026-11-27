@@ -1,0 +1,15 @@
+# 框架单独打包、单独发版：测试项目（套件仓库）用 pip 安装固定版本，再在 conftest.py 里
+# pytest_plugins = ["evidence_kit.plugin"] 接入。demo 为了方便放在同一个仓库里。
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evidence-kit"
+version = "0.1.0"
+description = "UI 自动化监测点证据框架：每个监测点一张带高亮的截图，形式化用例、代码、证据三方对账，代码生成多级报告"
+requires-python = ">=3.10"
+dependencies = ["pytest>=8.2", "pytest-playwright>=0.7", "playwright>=1.45", "Pillow>=10", "PyYAML>=6"]
+
+[tool.setuptools]
+packages = ["evidence_kit"]
