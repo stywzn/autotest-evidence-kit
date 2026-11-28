@@ -74,11 +74,11 @@ h3{font-size:12.5px;color:var(--muted);margin:12px 0 4px;font-weight:600}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
 .tile b{display:block;font-size:22px;line-height:1.25} .tile span{color:var(--muted);font-size:12.5px}
 .tile.pass b{color:var(--pass)} .tile.fail b{color:var(--fail)} .tile.warn b{color:var(--warn)} .tile.pending b{color:var(--pend)}
-.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 10px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:20px 0 10px}
 .toolbar input{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:4px 10px;min-width:200px}
 .seg{display:inline-flex} .seg button{border:1px solid var(--line);background:var(--card);padding:4px 12px;cursor:pointer;font-size:13px;margin-left:-1px}
 .seg button:first-child{border-radius:6px 0 0 6px;margin-left:0} .seg button:last-child{border-radius:0 6px 6px 0}
-.seg button.on{background:var(--text);color:#fff;border-color:var(--text)}
+.seg button.on{background:var(--text);color:#fff;border-color:var(--text)} .seg button b{margin-left:3px;font-weight:600}
 .tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
 table{border-collapse:collapse;width:100%}
 th,td{border-bottom:1px solid var(--line2);padding:10px 14px;text-align:left;vertical-align:middle}
@@ -87,7 +87,6 @@ tbody tr:last-child td{border-bottom:0}
 .overview tbody tr{cursor:pointer} .overview tbody tr:hover{background:var(--soft)}
 tr.flash,.flash{background:var(--hl)!important}
 td.id a{font:600 13px Consolas,monospace;white-space:nowrap}
-td .sub{font-size:12px;color:var(--muted);margin-top:2px} td .sub.bad{color:var(--fail)}
 .empty{padding:28px;text-align:center;color:var(--muted)}
 /* 用例 */
 code.tc{background:var(--code);border:1px solid var(--line2);border-radius:4px;padding:1px 6px;color:var(--text)}
@@ -257,7 +256,7 @@ function render() {
     const s = caseState(c), el = EL[c.id], ch = ui.choice[c.id];
     const reason = ch === 'fail' ? (ui.reason[c.id] || '').trim() : '';
     el.row.dataset.rv = s.k;
-    el.row.querySelector('.rv').innerHTML = chip(s) + (reason ? `<div class="sub bad">${esc(reason)}</div>` : '');
+    el.row.querySelector('.rv').innerHTML = chip(s);   // 一级页面只给状态，原因在二级页面
     el.states.forEach(e => e.innerHTML = chip(s));
     if (!el.box) return;
     el.ok.setAttribute('aria-pressed', ch === 'pass'); el.ng.setAttribute('aria-pressed', ch === 'fail');
@@ -271,9 +270,8 @@ function render() {
     el.next.classList.toggle('primary', done(s));
   });
   const n = counts();
-  document.getElementById('t-rv-pass').textContent = n.pass;
-  document.getElementById('t-rv-fail').textContent = n.fail;
-  document.getElementById('t-rv-todo').textContent = n.todo;
+  document.getElementById('c-todo').textContent = n.todo;
+  document.getElementById('c-rvbad').textContent = n.fail;
   document.querySelectorAll('.pdone').forEach(e => e.textContent = n.pass + n.fail);
   document.querySelectorAll('.ptotal').forEach(e => e.textContent = n.total);
   const nx = nextTodo(null), go = document.getElementById('goTodo');
@@ -470,45 +468,29 @@ PROGRESS = '<span class="prog">已审 <b class="pdone">0</b> / <span class="ptot
 # ---------------- 总览 ----------------
 
 def overview_view(run: dict) -> str:
+    """一级页面只给状态，不给细节：失败在哪、为什么不通过，都在二级页面里。统计数字并进筛选按钮。"""
     cases = run["cases"]
-    pending = [c for c in cases if c["outcome"] == "未转化"]
-    ran = [c for c in cases if c["outcome"] != "未转化"]
-    run_ok = sum(c["outcome"] == "通过" for c in ran)
+    pending = sum(c["outcome"] == "未转化" for c in cases)
+    run_bad = sum(c["outcome"] not in ("通过", "未转化") for c in cases)
     rows = []
     for i, c in enumerate(cases, 1):
-        sub, cls = "", "sub bad"
-        if c["outcome"] == "未转化":
-            sub, cls = c.get("stage", ""), "sub"
-        elif c["outcome"] != "通过":
-            bad = next((r for r in c.get("records", []) if RUN_KIND.get(r["status"]) == "fail"), None)
-            sub = (f'失败于 {bad["cp"]}：{bad["expect"]}' if bad
-                   else (c.get("error") or "").strip().splitlines()[0][:80] if c.get("error") else "")
-        sub_html = f'<div class="{cls}">{E(sub)}</div>' if sub else ""
         took = "—" if c["outcome"] == "未转化" else "%.1fs" % c.get("duration", 0)
         rows.append(
             f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
             f'<td class="muted">{i}</td><td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
-            f'<td>{E(c.get("title", ""))}</td><td>{run_chip(c["outcome"])}{sub_html}</td>'
+            f'<td>{E(c.get("title", ""))}</td><td>{run_chip(c["outcome"])}</td>'
             f'<td class="rv"></td><td class="muted">{took}</td></tr>')
     meta = [f'<span>{E(run["started"])}</span>', f'<span>套件 <b>{E(run.get("suite") or run["title"])}</b></span>']
     meta += [f'<span>{E(k)} <b>{E(str(v))}</b></span>' for k, v in (run.get("versions") or {}).items()]
-    tiles = (f'<div class="tile"><b>{len(cases)}</b><span>用例</span></div>'
-             f'<div class="tile pass"><b>{run_ok}</b><span>运行通过</span></div>'
-             f'<div class="tile fail"><b>{len(ran) - run_ok}</b><span>运行未通过</span></div>'
-             f'<div class="tile pending"><b>{len(pending)}</b><span>未转化</span></div>'
-             f'<div class="tile pass"><b id="t-rv-pass">0</b><span>审核通过</span></div>'
-             f'<div class="tile fail"><b id="t-rv-fail">0</b><span>审核不通过</span></div>'
-             f'<div class="tile warn"><b id="t-rv-todo">0</b><span>未审</span></div>')
     return (f'<section class="view" data-view="home"><header class="top"><div class="in">'
             f'<nav class="crumb"><b>{E(run["title"])}</b><span class="signed" id="signed" hidden></span></nav>'
             f'<div class="actions">{PROGRESS}<a class="btn" id="goTodo" href="#home">下一条未审 →</a>'
             f'<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
             f'<main class="wrap"><h1>{E(run["title"])}</h1><div class="meta">{"".join(meta)}</div>'
             f'<div class="callout warn" id="nokeep" hidden>浏览器不能保存草稿，关页面前先完成审核。</div>'
-            f'<div class="tiles">{tiles}</div>'
-            f'<div class="toolbar"><div class="seg"><button class="on" data-f="all">全部</button>'
-            f'<button data-f="runbad">运行未通过</button><button data-f="pending">未转化</button>'
-            f'<button data-f="todo">未审</button><button data-f="rvbad">审核不通过</button></div>'
+            f'<div class="toolbar"><div class="seg"><button class="on" data-f="all">全部 <b>{len(cases)}</b></button>'
+            f'<button data-f="runbad">运行未通过 <b>{run_bad}</b></button><button data-f="pending">未转化 <b>{pending}</b></button>'
+            f'<button data-f="todo">未审 <b id="c-todo">0</b></button><button data-f="rvbad">审核不通过 <b id="c-rvbad">0</b></button></div>'
             f'<input id="q" placeholder="搜索编号或标题"></div>'
             f'<div class="tablewrap"><table class="overview"><thead><tr><th>#</th><th>编号</th><th>标题</th><th>运行结果</th>'
             f'<th>人工审核</th><th>耗时</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
