@@ -35,8 +35,10 @@ def make_run(tmp_path):
             "code": {"file": "cases/test_demo.py", "start": 10, "source": SOURCE, "refs": {"1.1": 13, "1.2": 14}},
             "records": records, "problems": []}
     (run_dir / "TC-1" / "manifest.json").write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
-    run = {"title": "示例轮", "started": "2026-11-28 10:00:00", "seconds": 1, "env": {},
-           "cases": [{k: v for k, v in case.items() if k != "records"}]}
+    pending = {"id": "TC-2", "title": "还没翻译", "outcome": "未转化", "stage": "还没翻译成形式化步骤",
+               "original": {"操作步骤": "1.点击导出"}, "original_items": {}, "preconditions": [], "checkpoints": {}}
+    run = {"title": "示例轮", "started": "2026-11-28 10:00:00", "seconds": 1, "env": {}, "suite": "示例",
+           "suite_file": "suites/x.yaml", "cases": [{k: v for k, v in case.items() if k != "records"}, pending]}
     (run_dir / "run.json").write_text(json.dumps(run, ensure_ascii=False), encoding="utf-8")
     return run_dir, case
 
@@ -78,6 +80,8 @@ def test_package_roundtrip(tmp_path):
     summary = summarize(run, saved)
     assert "审核人：甲（2026-11-28 10:20:00 签名）" in summary
     assert "审核不通过，需要返工（1 条）" in summary and "框住的是 <div>，不是按钮" in summary
+    assert "未转化，没运行（1 条）" in summary and "TC-2  还没翻译  还没翻译成形式化步骤" in summary
+    assert "这条用例还没转化：还没翻译成形式化步骤" in text and "第 <b>2</b> / 2 条" in text  # 未转化也占一行、标出来
 
     archive = tmp_path / "reviews.json"
     assert merge(archive, saved["reviews"]) == 2

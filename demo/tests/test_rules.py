@@ -35,6 +35,31 @@ cases:
 # 原文有 2 条，翻译只覆盖了第 1 条
 SPEC_MISSING = SPEC.replace("from: [1, 2]", "from: [1]")
 
+# 套件里还没转化完的用例：只有原文 / 有形式化步骤但没代码
+SPEC_PENDING = """
+  - id: TC-2
+    title: 还没翻译
+    original:
+      操作步骤: |
+        1.点击导出
+      期望结果: |
+        1.下载成功
+"""
+SPEC_NO_CODE = """
+  - id: TC-3
+    title: 翻译了没写代码
+    original:
+      操作步骤: |
+        1.点击导出
+      期望结果: |
+        1.下载成功
+    preconditions: [已打开页面]
+    steps:
+      - action: 点「导出」
+        from: [1]
+        checks: [下载成功]
+"""
+
 GOOD = '''
 import pytest
 
@@ -58,7 +83,11 @@ SCENARIOS = {
     "监测点编号不是字面量": (GOOD.replace('"1.2"', 'f"1.{2}"'), None, 4, "要写成字面量"),
     "前提条件的 fixture 没用上": (GOOD.replace("(app, ev)", "(page, ev)").replace("app.", "page."),
                          None, 4, "要用 fixture app 建立"),
-    "套件清单里有不存在的编号": (GOOD, "cases: [TC-1, TC-404]\n", 4, "TC-404"),
+    "套件清单里有用例库里没有的编号": (GOOD, "cases: [TC-1, TC-404]\n", 4, "在用例库（specs）里找不到：TC-404"),
+    "套件里有只写了原文、还没翻译的用例：照常收集，标未转化": (
+        GOOD, "cases: [TC-1, TC-2]\n", 0, "TC-2 还没翻译成形式化步骤", SPEC + SPEC_PENDING),
+    "套件里有翻译了、代码还没写的用例：照常收集，标未转化": (
+        GOOD, "cases: [TC-1, TC-3]\n", 0, "TC-3 形式化步骤已写好，代码还没写", SPEC + SPEC_NO_CODE),
     "原文第 2 条没被翻译覆盖": (GOOD, None, 4, "原文第 2 条没有被任何步骤覆盖", SPEC_MISSING),
     "from 引用了原文里没有的条目": (GOOD, None, 4, "原文里没有这一条", SPEC.replace("from: [1, 2]", "from: [1, 2, 9]")),
 }

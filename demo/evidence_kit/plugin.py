@@ -8,6 +8,7 @@
   @pytest.mark.case("TC-001")   用例代码对应哪条形式化用例（specs/*.yaml）
   ev                            监测点证据；teardown 时按形式化用例对账、写 manifest.json
   --suite x.yaml                只跑清单里的用例：框架 + 冒烟套件 / 框架 + 回归套件
+                                清单里还没转化的用例（没写形式化步骤或代码）不运行，报告里标「未转化」
   --evidence-dir DIR            证据输出目录（默认 evidence-out）
   --run-title TEXT              报告上显示的这一轮的名字
 收集阶段（还没运行）检查：形式化用例存在、代码里的监测点和用例一一对应、
@@ -37,6 +38,7 @@ _RESULTS = pytest.StashKey[dict]()
 _META = pytest.StashKey[dict]()
 _SPECS = pytest.StashKey[dict]()
 _CODE = pytest.StashKey[dict]()
+_PENDING = pytest.StashKey[list]()
 
 
 def pytest_addoption(parser):
@@ -78,6 +80,12 @@ def load_specs(spec_dir: Path) -> dict:
             ops, exps = _numbered(original.get("操作步骤")), _numbered(original.get("期望结果"))
             if not original:
                 problems.append(f"{where}：没有附原文（original），没法检查翻译有没有漏")
+            if not c.get("steps"):  # 只有原文、还没翻译：不算错，套件里出现时报告标「未转化」
+                cases[cid] = {"id": cid, "title": c.get("title", ""), "spec_file": f.name, "original": original,
+                              "original_items": {"操作步骤": ops, "期望结果": exps},
+                              "preconditions": list(c.get("preconditions") or []), "checkpoints": {},
+                              "stage": "还没翻译成形式化步骤"}
+                continue
             checkpoints, covered = {}, set()  # 监测点编号 = 步骤号.序号：第 2 步的第 1 条预期 → "2.1"
             for si, s in enumerate(c.get("steps") or [], 1):
                 action, checks = s.get("action"), s.get("checks") or []
@@ -176,9 +184,19 @@ def pytest_collection_modifyitems(session, config, items):
     suite = config.getoption("--suite")
     if suite:
         name, wanted = load_suite(Path(suite))
-        missing = [w for w in wanted if w not in owners]
-        if missing:
-            problems.append(f"套件 {suite} 里这些编号没有对应的用例代码：{', '.join(missing)}")
+        unknown, pending = [], []
+        for w in wanted:
+            if w in owners:
+                continue
+            spec = specs["cases"].get(w)
+            if spec is None:
+                unknown.append(w)
+            else:  # 用例库里有，但还没翻译完或代码还没写：不运行，报告里标出来
+                pending.append({**spec, "stage": spec.get("stage") or "形式化步骤已写好，代码还没写"})
+        if unknown:
+            problems.append(f"套件 {suite} 里这些编号在用例库（specs）里找不到：{', '.join(unknown)}")
+        config.stash[_PENDING] = pending
+        config.stash[_META].update(suite_file=Path(suite).as_posix(), suite_ids=wanted)
         order = {cid: i for i, cid in enumerate(wanted)}
         keep = [i for i in items if (case_info(i) or {}).get("id") in order]
         keep.sort(key=lambda i: order[case_info(i)["id"]])
@@ -188,6 +206,13 @@ def pytest_collection_modifyitems(session, config, items):
 
     if problems:
         raise pytest.UsageError("用例不符合框架约定：\n  " + "\n  ".join(problems))
+
+
+def pytest_report_collectionfinish(config, items):
+    pending = config.stash.get(_PENDING, [])
+    if pending:
+        return [f"未转化 {len(pending)} 条（不运行，报告里会标出来）："
+                + "；".join(f"{p['id']} {p['stage']}" for p in pending)]
 
 
 def _match_checkpoints(item, info) -> list[str]:
@@ -273,7 +298,8 @@ def pytest_runtest_makereport(item, call):
 def pytest_sessionfinish(session, exitstatus):
     config = session.config
     results = config.stash.get(_RESULTS, {})
-    if not results:
+    pending = {p["id"]: p for p in config.stash.get(_PENDING, [])}
+    if not results and not pending:
         return
     meta = config.stash[_META]
     outdir = Path(config.getoption("--evidence-dir"))
@@ -288,8 +314,17 @@ def pytest_sessionfinish(session, exitstatus):
         "env": {**meta["env"], "浏览器": meta.get("browser", ""),
                 "Python": platform.python_version(),
                 "代码提交": os.environ.get("GITHUB_SHA", "")[:7] or "本地"},
-        "cases": [{k: v for k, v in r.items() if k != "records"} for r in results.values()],
+        "suite_file": meta.get("suite_file"),
+        "cases": [],
     }
+    order = list(meta.get("suite_ids") or [])
+    order += [cid for cid in results if cid not in order]
+    for cid in order:  # 按套件清单的顺序；未转化的用例也占一行
+        if cid in results:
+            run["cases"].append({k: v for k, v in results[cid].items() if k != "records"})
+        elif cid in pending:
+            run["cases"].append({"schema_version": SCHEMA_VERSION, **pending[cid], "outcome": "未转化",
+                                 "error": None, "duration": 0.0, "problems": []})
     (outdir / "run.json").write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

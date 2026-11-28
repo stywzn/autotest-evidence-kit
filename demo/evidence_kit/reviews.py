@@ -33,8 +33,11 @@ def extract(path: Path) -> tuple[dict, dict]:
 def summarize(run: dict, saved: dict) -> str:
     reviews = saved["reviews"]
     idx = {(r["case"], r["cp"], r["sha256"]): r for r in reviews}
-    rework, run_bad, todo = [], [], []
+    rework, run_bad, todo, pending = [], [], [], []
     for c in run["cases"]:
+        if c.get("pending"):
+            pending.append(f"  {c['id']}  {c['title']}  {c['pending']}")
+            continue
         recs = [(p, idx.get((c["id"], p["cp"], p["sha"]))) for p in c["points"]]
         issues = [(p, r) for p, r in recs if r and r["verdict"] == "不通过"]
         reviewed = bool(recs) and all(r for _, r in recs)
@@ -51,6 +54,8 @@ def summarize(run: dict, saved: dict) -> str:
            f"审核不通过，需要返工（{sum(1 for x in rework if not x.startswith('      '))} 条）"] + (rework or ["  （无）"])
     out += [f"运行未通过（{len(run_bad)} 条）"] + (run_bad or ["  （无）"])
     out += [f"还没审（{len(todo)} 条）"] + (todo or ["  （无）"])
+    if pending:
+        out += [f"未转化，没运行（{len(pending)} 条）"] + pending
     return "\n".join(out)
 
 

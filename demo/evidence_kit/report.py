@@ -25,12 +25,12 @@ import textwrap
 from pathlib import Path
 
 E = html.escape
-RUN_KIND = {"通过": "pass", "失败": "fail", "出错": "fail", "证据不完整": "warn", "未执行": "skip"}
+RUN_KIND = {"通过": "pass", "失败": "fail", "出错": "fail", "证据不完整": "warn", "未执行": "skip", "未转化": "pending"}
 
 CSS = """
 :root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--line:#e2e5e9;--line2:#eef0f3;--text:#1d2129;--muted:#646a73;--soft:#f7f8fa;
 --pass:#137a3a;--pass-bg:#e7f6ec;--fail:#c42b2b;--fail-bg:#fdecec;--warn:#985a00;--warn-bg:#fdf3e1;--skip:#646a73;--skip-bg:#eef0f3;
---accent:#1f5bd8;--accent-bg:#ebf1ff;--hl:#fff6cc;--code:#f6f8fa;--shadow:0 1px 2px rgba(15,20,30,.05)}
+--accent:#1f5bd8;--accent-bg:#ebf1ff;--hl:#fff6cc;--code:#f6f8fa;--shadow:0 1px 2px rgba(15,20,30,.05);--pend:#5b46b8;--pend-bg:#efecfb}
 *{box-sizing:border-box}
 html{scroll-padding-top:64px}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
@@ -60,12 +60,14 @@ h3{font-size:12.5px;color:var(--muted);margin:12px 0 4px;font-weight:600}
 .chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .chip.pass{color:var(--pass);background:var(--pass-bg)} .chip.fail{color:var(--fail);background:var(--fail-bg)}
 .chip.warn{color:var(--warn);background:var(--warn-bg)} .chip.skip{color:var(--skip);background:var(--skip-bg)}
+.chip.pending{color:var(--pend);background:var(--pend-bg)} .pend{color:var(--pend);font-weight:600}
 .pair{display:inline-flex;gap:6px;align-items:center} .pair .lab{font-size:12px;color:var(--muted)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;box-shadow:var(--shadow)}
 .grid2{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin-top:18px}
 .card h2{margin:0 0 4px;font-size:15px}
 .callout{border-radius:10px;padding:12px 16px;margin:14px 0 0;font-size:13px}
 .callout.fail{background:var(--fail-bg)} .callout.warn{background:var(--warn-bg)} .callout.ok{background:var(--pass-bg)}
+.callout.pending{background:var(--pend-bg)} .callout details{margin-top:6px} .callout summary{cursor:pointer;color:var(--muted)}
 .callout pre{margin:6px 0 0;white-space:pre-wrap;word-break:break-all;font:12px/1.55 Consolas,monospace}
 .howto{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:13px;margin:0 0 16px}
 .howto ol{margin:4px 0 0;padding-left:20px} .howto li{margin:2px 0}
@@ -77,7 +79,7 @@ h3{font-size:12.5px;color:var(--muted);margin:12px 0 4px;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0 16px}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
 .tile b{display:block;font-size:22px;line-height:1.25} .tile span{color:var(--muted);font-size:12.5px}
-.tile.pass b{color:var(--pass)} .tile.fail b{color:var(--fail)} .tile.warn b{color:var(--warn)}
+.tile.pass b{color:var(--pass)} .tile.fail b{color:var(--fail)} .tile.warn b{color:var(--warn)} .tile.pending b{color:var(--pend)}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 10px}
 .toolbar input{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:4px 10px;min-width:220px}
 .seg{display:inline-flex} .seg button{border:1px solid var(--line);background:var(--card);padding:4px 12px;cursor:pointer;font-size:13px;margin-left:-1px}
@@ -100,7 +102,10 @@ td .sub.bad{color:var(--fail)}
 .olist li:last-child{border-bottom:0}
 .olist .n{font:700 12px Consolas,monospace;color:var(--muted);text-align:right}
 .olist .cov{font-size:12px;white-space:nowrap} .olist .cov a{margin-left:6px}
-.olist .cov.none{color:var(--fail)}
+.olist .cov.none{color:var(--fail)} .olist .cov a.fail{color:var(--fail);font-weight:600}
+.tlist{margin:8px 0 0;padding-left:22px} .tlist li{margin:4px 0} .tlist ul{margin:2px 0 6px;padding-left:18px;font-size:13px}
+.suitecard{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;margin-top:12px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;padding:9px 14px;font-size:13px}
+.suitecard .lab{font-size:12px;font-weight:600;color:var(--accent)} .suitecard code{background:var(--code);border-radius:4px;padding:0 5px}
 .rawpre{margin:0;white-space:pre-wrap;font:inherit;color:var(--text)}
 .prelist{margin:6px 0 0;padding:0;list-style:none} .prelist li{padding:5px 0;border-bottom:1px dashed var(--line2)} .prelist li:last-child{border-bottom:0}
 .prelist code{background:var(--code);border:1px solid var(--line2);border-radius:4px;padding:0 5px}
@@ -108,10 +113,10 @@ td .sub.bad{color:var(--fail)}
 .chain{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);margin-top:10px}
 .chainhead{position:sticky;top:52px;z-index:5;display:grid;grid-template-columns:var(--cols);background:var(--soft);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
 .chainhead div{padding:8px 16px;font-size:12px;font-weight:600;color:var(--muted)} .chainhead div b{color:var(--text);margin-right:6px}
-.chain{--cols:minmax(220px,.85fr) minmax(320px,1.3fr) minmax(0,1.5fr)}
+.chain{--cols:minmax(320px,1fr) minmax(0,1.55fr)}
 .steprow,.cprow{display:grid;grid-template-columns:var(--cols);border-top:1px solid var(--line2)}
 .steprow{background:#fafbfc;border-top:1px solid var(--line)} .chainhead+.steprow{border-top:0}
-.steprow .c-code{grid-column:2/4}
+.steprow .c-text{grid-column:1/3}
 .c{padding:14px 16px;min-width:0} .c+.c{border-left:1px solid var(--line2)}
 .lbl{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:4px}
 .num{flex:0 0 auto;width:22px;height:22px;border-radius:50%;background:var(--text);color:#fff;display:inline-grid;place-items:center;font-weight:700;font-size:12px}
@@ -119,6 +124,13 @@ td .sub.bad{color:var(--fail)}
 .from{margin-top:8px;font-size:12.5px;color:var(--muted);border-left:3px solid var(--line);padding-left:8px}
 .from div{margin:1px 0} .from .t{font:600 11.5px Consolas,monospace;color:var(--muted);margin-right:6px}
 .cpid{font:700 14px Consolas,monospace;color:var(--text)}
+.cprow.is-fail{background:#fffafa} .cprow.is-fail .c-text{box-shadow:inset 4px 0 0 var(--fail)}
+.cprow.is-skip .c-text>*:not(.codeline){opacity:.6}
+.failnote{color:var(--fail);font-weight:700;font-size:13px;margin-bottom:4px}
+.lbl .chip{margin-left:auto}
+.codeline{margin-top:10px;font-size:12.5px} details.codeline summary{cursor:pointer;color:var(--muted);width:max-content;max-width:100%}
+details.codeline pre.code{margin-top:6px}
+dl.tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 0;color:var(--muted);font-size:12px} dl.tr dd{margin:0;word-break:break-all}
 .expect{font-size:15px;font-weight:600;line-height:1.5}
 .runline{margin-top:8px}
 pre.code{margin:0;background:var(--code);border:1px solid var(--line2);border-radius:6px;padding:8px 0;overflow-x:auto;font:12.5px/1.6 Consolas,"Courier New",monospace;tab-size:4}
@@ -174,7 +186,7 @@ padding:10px 16px;border-radius:8px;font-size:13px;max-width:min(640px,calc(100%
 .lb .pic{min-height:0;display:grid;place-items:center} .lb .pic img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;background:#fff}
 .lb aside{background:var(--card);border-radius:10px;padding:14px 16px;overflow:auto}
 @media (max-width:980px){.grid2{grid-template-columns:1fr}
-.chainhead{display:none}.steprow,.cprow{grid-template-columns:1fr}.steprow .c-code{grid-column:auto}.c+.c{border-left:0;border-top:1px dashed var(--line2)}
+.chainhead{display:none}.steprow,.cprow{grid-template-columns:1fr}.steprow .c-text{grid-column:auto}.c+.c{border-left:0;border-top:1px dashed var(--line2)}
 .lb .body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.lb aside{max-height:45vh}}
 """
 
@@ -251,6 +263,7 @@ function pointRec(cid, p) {
   return null;
 }
 function caseState(c) {
+  if (c.pending) return {label: '不用审', k: 'skip', note: ''};
   if (!c.points.length) return {label: '无截图可审', k: 'skip', note: '一个监测点都没跑到'};
   if (ui.choice[c.id] === 'fail' && !failReady(c.id))
     return {label: '不通过 · 待写原因', k: 'warn', note: flagged(c.id).length ? '勾选的监测点要写原因' : '勾出有问题的监测点并写原因'};
@@ -400,7 +413,7 @@ const fin = document.getElementById('finish'), signer = document.getElementById(
 function openFinish() {
   const n = counts();
   fin.querySelector('.sum').innerHTML =
-    `<div class="muted">${esc(RUN.title)}　共 ${n.total} 条</div><div class="tiles">` +
+    `<div class="muted">${esc(RUN.title)}　可审 ${n.total} 条${n.none ? `（另有 ${n.none} 条未转化或没有截图，不用审）` : ''}</div><div class="tiles">` +
     `<div class="tile pass"><b>${n.pass}</b><span>通过</span></div><div class="tile fail"><b>${n.fail}</b><span>不通过</span></div>` +
     `<div class="tile warn"><b>${n.todo}</b><span>还没审</span></div></div>` +
     (n.pending.length ? `<div class="callout fail">选了「不通过」但还没写原因：${n.pending.map(id =>
@@ -443,8 +456,10 @@ let mode = 'all', q = '';
 function applyFilter() {
   let shown = 0;
   document.querySelectorAll('.overview tbody tr').forEach(tr => {
-    const hit = mode === 'all' || (mode === 'runbad' && tr.dataset.run !== 'pass') ||
-      (mode === 'todo' && tr.dataset.rv !== 'pass' && tr.dataset.rv !== 'fail') || (mode === 'rvbad' && tr.dataset.rv === 'fail');
+    const hit = mode === 'all' || (mode === 'runbad' && !['pass', 'pending'].includes(tr.dataset.run)) ||
+      (mode === 'pending' && tr.dataset.run === 'pending') ||
+      (mode === 'todo' && tr.dataset.run !== 'pending' && tr.dataset.rv !== 'pass' && tr.dataset.rv !== 'fail') ||
+      (mode === 'rvbad' && tr.dataset.rv === 'fail');
     tr.hidden = !hit || (q && !tr.textContent.toLowerCase().includes(q));
     if (!tr.hidden) shown++;
   });
@@ -490,7 +505,6 @@ function showShot(cid, i) {
   lb.querySelector('aside').innerHTML =
     `<div class="lbl"><span class="cpid">${esc(s.cp)}</span><span class="chip ${s.kind}">运行${esc(s.status)}</span>${vchip(r)}</div>` +
     `<h3>步骤 ${s.step} · 操作</h3><div>${esc(s.action)}</div><h3>预期</h3><div class="expect">${esc(s.expect)}</div>` +
-    (s.code ? `<h3>检查代码</h3><pre class="code">${s.code.map(([n, t]) => `<div><span class="ln">${n}</span><span>${esc(t)}</span></div>`).join('')}</pre>` : '') +
     `<dl class="ra"><dt>判定</dt><dd>${esc(s.rule)}</dd><dt>实际</dt><dd class="${s.kind === 'fail' ? 'bad' : ''}">${esc(s.actual)}</dd></dl>` +
     (r && r.verdict === '不通过' ? `<p class="muted">审核意见：${esc(r.reason)}</p>` : '');
   lb.hidden = false;
@@ -636,47 +650,157 @@ PROGRESS = '<span class="prog">已审 <b class="pdone">0</b> / <span class="ptot
 
 def overview_view(run: dict) -> str:
     cases = run["cases"]
-    run_ok = sum(c["outcome"] == "通过" for c in cases)
-    rows = "".join(
-        f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
-        f'<td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
-        f'<td>{E(c.get("title", ""))}</td>'
-        f'<td>{run_chip(c["outcome"])}</td><td class="rv"></td>'
-        f'<td class="muted">{c.get("duration", 0):.1f}s</td></tr>' for c in cases)
+    pending = [c for c in cases if c["outcome"] == "未转化"]
+    ran = [c for c in cases if c["outcome"] != "未转化"]
+    run_ok = sum(c["outcome"] == "通过" for c in ran)
+    rows = []
+    for i, c in enumerate(cases, 1):
+        sub = ""
+        if c["outcome"] == "未转化":
+            sub = c.get("stage", "")
+        elif c["outcome"] != "通过":
+            bad = next((r for r in c.get("records", []) if RUN_KIND.get(r["status"]) == "fail"), None)
+            sub = (f'失败于 {bad["cp"]}：{bad["expect"]}' if bad
+                   else (c.get("error") or "").strip().splitlines()[0][:80] if c.get("error") else "")
+        sub_cls = "sub" if c["outcome"] == "未转化" else "sub bad"
+        sub_html = f'<div class="{sub_cls}">{E(sub)}</div>' if sub else ""
+        took = "—" if c["outcome"] == "未转化" else "%.1fs" % c.get("duration", 0)
+        rows.append(
+            f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
+            f'<td class="muted">{i}</td><td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
+            f'<td>{E(c.get("title", ""))}</td><td>{run_chip(c["outcome"])}{sub_html}</td>'
+            f'<td class="rv"></td><td class="muted">{took}</td></tr>')
     env = "".join(f"<span>{E(k)} {E(str(v))}</span>" for k, v in run.get("env", {}).items() if v)
-    tiles = (f'<div class="tile"><b>{len(cases)}</b><span>用例</span></div>'
+    suite = (f'<span>套件清单 <code>{E(run["suite_file"])}</code></span>' if run.get("suite_file") else "")
+    tiles = (f'<div class="tile"><b>{len(cases)}</b><span>套件里的用例</span></div>'
              f'<div class="tile pass"><b>{run_ok}</b><span>运行通过</span></div>'
-             f'<div class="tile fail"><b>{len(cases) - run_ok}</b><span>运行未通过</span></div>'
+             f'<div class="tile fail"><b>{len(ran) - run_ok}</b><span>运行未通过</span></div>'
+             f'<div class="tile pending"><b>{len(pending)}</b><span>未转化（没运行）</span></div>'
              f'<div class="tile pass"><b id="t-rv-pass">0</b><span>审核通过</span></div>'
              f'<div class="tile fail"><b id="t-rv-fail">0</b><span>审核不通过</span></div>'
              f'<div class="tile warn"><b id="t-rv-todo">0</b><span>还没审</span></div>')
     return (f'<section class="view" data-view="home"><header class="top"><div class="in">'
-            f'<nav class="crumb"><b>{E(run["title"])}</b><span class="signed" id="signed" hidden></span></nav><div class="actions">{PROGRESS}'
-            f'<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
+            f'<nav class="crumb"><b>{E(run["title"])}</b><span class="signed" id="signed" hidden></span></nav>'
+            f'<div class="actions">{PROGRESS}<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
             f'<main class="wrap"><h1>{E(run["title"])}</h1>'
-            f'<div class="meta"><span>{E(run["started"])} 开始，耗时 {run["seconds"]}s</span>{env}</div>'
+            f'<div class="meta"><span>{E(run["started"])} 开始，耗时 {run["seconds"]}s</span>{suite}{env}</div>'
             f'<div class="callout warn" id="nokeep" hidden>这个浏览器不允许保存草稿：审完之前不要关页面。</div>'
             f'<div class="progress"><b>审核进度</b><div class="pbar"><i></i></div><span class="ptext muted"></span>'
             f'<a class="btn primary" id="goTodo" href="#home">开始审核 →</a></div>'
             f'<div class="tiles">{tiles}</div>'
             f'<div class="howto"><b>怎么审</b><ol>'
-            f'<li>点「开始审核」进入第一条。每条从上往下看：原始用例 → 「文字 | 代码 | 截图」逐条对应。</li>'
+            f'<li>点「开始审核」进入第一条。每条从上往下看：对应套件里哪一条 → 原始用例 → 每一步的预期和截图。</li>'
             f'<li>看完在页面最下面选「通过」或「不通过」；不通过就勾出有问题的监测点、写原因（截图旁边也能直接勾）。结论自动记下，不用逐条保存。</li>'
             f'<li>点「下一条未审」继续。中途关掉没关系，用同一个浏览器再打开会接着上次的进度。</li>'
-            f'<li>全部审完点右上角「完成审核」，签一次名，下载新的审阅包发出去。</li></ol></div>'
+            f'<li>全部审完点右上角「完成审核」，签一次名，下载新的审阅包发出去。「未转化」的用例没运行，不用审。</li></ol></div>'
             f'<div class="toolbar"><div class="seg"><button class="on" data-f="all">全部</button>'
-            f'<button data-f="runbad">运行未通过</button><button data-f="todo">还没审</button>'
-            f'<button data-f="rvbad">审核不通过</button></div><input id="q" placeholder="按编号或标题筛选"></div>'
-            f'<div class="tablewrap"><table class="overview"><thead><tr><th>编号</th><th>标题</th><th>运行结果</th>'
-            f'<th>人工审核</th><th>耗时</th></tr></thead><tbody>{rows}</tbody></table>'
+            f'<button data-f="runbad">运行未通过</button><button data-f="pending">未转化</button>'
+            f'<button data-f="todo">还没审</button><button data-f="rvbad">审核不通过</button></div>'
+            f'<input id="q" placeholder="按编号或标题筛选"></div>'
+            f'<div class="tablewrap"><table class="overview"><thead><tr><th>#</th><th>编号</th><th>标题</th><th>运行结果</th>'
+            f'<th>人工审核</th><th>耗时</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
             f'<div class="empty" id="empty" hidden>没有符合条件的用例</div></div></main></section>')
 
 
 # ---------------- 用例 ----------------
 
-def case_view(run: dict, case: dict, index: int) -> str:
-    """顺序：原文 → 「文字 | 代码 | 截图」逐条对应 → 完整代码 → 审核结论。先看完证据，最后才下结论。"""
+def _suite_card(run: dict, case: dict, index: int) -> str:
+    """这一页对应套件里的哪一条：套件清单第几条 → 用例编号 → 形式化用例 → 用例代码。"""
+    ids = [c["id"] for c in run["cases"]]
+    node = re.sub(r"\[.*\]$", "", case.get("nodeid") or "")
+    code = (f'<code>{E(node)}</code>' if node else '<span class="pend">还没写</span>')
+    spec = f'<code>{E(case.get("spec_file") or "—")}</code>'
+    if case["outcome"] == "未转化" and not case.get("checkpoints"):
+        spec = '<span class="pend">还没翻译</span>'
+    suite = E(run.get("suite_file") or "")
+    return (f'<div class="suitecard"><span class="lab">对应套件条目</span>'
+            f'<span>套件「{E(run.get("suite") or run["title"])}」第 <b>{ids.index(case["id"]) + 1}</b> / {len(ids)} 条'
+            + (f'（<code>{suite}</code>）' if suite else "") + '</span>'
+            f'<span>用例 <b>{E(case["id"])}</b></span><span>形式化用例 {spec}</span><span>代码 {code}</span></div>')
+
+
+def _original_card(case: dict, steps: dict, step_from: dict, failed_steps: set) -> str:
+    orig = case.get("original") or {}
+    items = case.get("original_items") or {}
+    cid = case["id"]
+    blocks = []
+    for key, text in orig.items():
+        numbered = {int(k): v for k, v in (items.get(key) or {}).items()}
+        if numbered and steps:
+            lis = []
+            for n, v in sorted(numbered.items()):
+                cov = [sn for sn in sorted(steps) if n in step_from[sn]]
+                tag = ("<span class=\"cov\">→" + "".join(
+                    f'<a href="#{E(cid)}/s{sn}" class="{"fail" if sn in failed_steps else ""}">步骤{sn}{" ✘" if sn in failed_steps else ""}</a>'
+                    for sn in cov) + "</span>" if cov else '<span class="cov none">没被覆盖</span>')
+                lis.append(f'<li><span class="n">{n}</span><span>{E(v)}</span>{tag}</li>')
+            blocks.append(f'<h3>{E(key)}</h3><ol class="olist">{"".join(lis)}</ol>')
+        else:
+            blocks.append(f'<h3>{E(key)}</h3><pre class="rawpre">{E(str(text).strip())}</pre>')
+    hint = ('<div class="muted">「→ 步骤 n」表示这一条翻译成了第几步，✘ 表示那一步运行失败；运行前已检查每一条都被覆盖。</div>'
+            if steps else "")
+    return f'<div class="card"><h2>原始用例（原文）</h2>{hint}{"".join(blocks) or "<p class=muted>没有附原文。</p>"}</div>'
+
+
+def _pre_card(case: dict) -> str:
+    fixtures = case.get("fixtures") or {}
+    pre = "".join(f'<li>{E(p)}{f" → <code>{E(fixtures[p])}</code>" if fixtures.get(p) else ""}</li>'
+                  for p in case.get("preconditions", [])) or "<li>无</li>"
+    return (f'<div class="card"><h2>前提条件（翻译后）</h2>'
+            f'<div class="muted">每条都在词表里登记过，箭头后面是负责建立它的公共 setup / teardown（fixture），写一次全部用例共用。</div>'
+            f'<ul class="prelist">{pre}</ul></div>')
+
+
+def _nav(cases: list, index: int) -> str:
+    prev_c = cases[index - 1] if index > 0 else None
+    next_c = cases[index + 1] if index + 1 < len(cases) else None
+    return ((f'<a class="btn" href="#{E(prev_c["id"])}" title="{E(prev_c.get("title", ""))}">← {E(prev_c["id"])}</a>'
+             if prev_c else '<a class="btn" aria-disabled="true">← 上一条</a>')
+            + '<a class="btn" href="#home">返回总览</a>'
+            + (f'<a class="btn" href="#{E(next_c["id"])}" title="{E(next_c.get("title", ""))}">{E(next_c["id"])} →</a>'
+               if next_c else '<a class="btn" aria-disabled="true">下一条 →</a>'))
+
+
+def _page(run: dict, case: dict, index: int, body: str) -> str:
     cases = run["cases"]
+    cid = case["id"]
+    nav = _nav(cases, index)
+    env = run.get("env", {})
+    ran = case["outcome"] != "未转化"
+    return (f'<section class="view" data-view="{E(cid)}" hidden><header class="top"><div class="in">'
+            f'<nav class="crumb"><a href="#home">{E(run["title"])}</a><span>›</span><b>{E(cid)}</b></nav>'
+            f'<div class="actions">{PROGRESS}{nav}</div></div></header><main class="wrap">'
+            f'<div class="muted">第 {index + 1} / {len(cases)} 条</div>'
+            f'<h1><span class="id">{E(cid)}</span>{E(case.get("title", ""))}</h1>'
+            f'<div class="meta"><span class="pair"><span class="lab">运行结果</span>{run_chip(case["outcome"])}</span>'
+            + (f'<span class="pair"><span class="lab">人工审核</span><span class="casestate"></span></span>'
+               f'<span>被测版本 {E(str(env.get("被测版本", "—")))}</span><span>耗时 {case.get("duration", 0):.1f}s</span>'
+               if ran else "")
+            + f'</div>{_suite_card(run, case, index)}{body}<div class="bottomnav">{nav}</div></main></section>')
+
+
+def pending_view(run: dict, case: dict, index: int) -> str:
+    """未转化的用例：只有原文（或者只有形式化步骤），没运行，没有截图，不用审。"""
+    cps = case.get("checkpoints") or {}
+    steps: dict[int, list] = {}
+    for cp, spec in cps.items():
+        steps.setdefault(spec["step"], []).append((cp, spec))
+    translated = ""
+    if steps:
+        translated = ('<div class="card" style="margin-top:16px"><h2>形式化步骤（已翻译，代码还没写）</h2><ol class="tlist">'
+                      + "".join(f'<li><b>{E(items[0][1]["action"])}</b><ul>'
+                                + "".join(f'<li><code>{E(cp)}</code> {E(sp["expect"])}</li>' for cp, sp in items)
+                                + "</ul></li>" for _, items in sorted(steps.items())) + "</ol></div>")
+    body = (f'<div class="callout pending"><b>这条用例还没转化：{E(case.get("stage", ""))}。</b>'
+            f'套件里照常列出，这一轮没有运行，所以没有截图，也不用审。转化完成后下一轮会自动跑。</div>'
+            f'<div class="grid2">{_original_card(case, {}, {}, set())}{_pre_card(case)}</div>{translated}')
+    return _page(run, case, index, body)
+
+
+def case_view(run: dict, case: dict, index: int) -> str:
+    """顺序：对应套件条目 → 原文 → 每一步的预期和截图（逐条对应）→ 审核结论。先看完证据，最后才下结论。"""
+    if case["outcome"] == "未转化":
+        return pending_view(run, case, index)
     cid = case["id"]
     records = case.get("records", [])
     code = case.get("code", {})
@@ -687,45 +811,12 @@ def case_view(run: dict, case: dict, index: int) -> str:
     for r in records:
         steps.setdefault(r["step"], []).append(r)
     step_from = {sn: case["checkpoints"].get(rs[0]["cp"], {}).get("from") or [] for sn, rs in steps.items()}
+    failed_steps = {sn for sn, rs in steps.items() if any(RUN_KIND.get(r["status"]) == "fail" for r in rs)}
 
-    prev_c = cases[index - 1] if index > 0 else None
-    next_c = cases[index + 1] if index + 1 < len(cases) else None
-    nav = ((f'<a class="btn" href="#{E(prev_c["id"])}" title="{E(prev_c.get("title", ""))}">← {E(prev_c["id"])}</a>'
-            if prev_c else '<a class="btn" aria-disabled="true">← 上一条</a>')
-           + '<a class="btn" href="#home">返回总览</a>'
-           + (f'<a class="btn" href="#{E(next_c["id"])}" title="{E(next_c.get("title", ""))}">{E(next_c["id"])} →</a>'
-              if next_c else '<a class="btn" aria-disabled="true">下一条 →</a>'))
-
-    # 原始用例：编号条目后面标出被哪几步覆盖（运行前已检查每条都被覆盖）
-    orig = case.get("original") or {}
     items = case.get("original_items") or {}
-    blocks = []
-    for key, text in orig.items():
-        numbered = {int(k): v for k, v in (items.get(key) or {}).items()}
-        if numbered:
-            lis = []
-            for n, v in sorted(numbered.items()):
-                cov = [sn for sn in sorted(steps) if n in step_from[sn]]
-                tag = ("<span class=\"cov\">→" + "".join(f'<a href="#{E(cid)}/s{sn}">步骤{sn}</a>' for sn in cov) + "</span>"
-                       if cov else '<span class="cov none">没被覆盖</span>')
-                lis.append(f'<li><span class="n">{n}</span><span>{E(v)}</span>{tag}</li>')
-            blocks.append(f'<h3>{E(key)}</h3><ol class="olist">{"".join(lis)}</ol>')
-        else:
-            blocks.append(f'<h3>{E(key)}</h3><pre class="rawpre">{E(str(text).strip())}</pre>')
-    orig_html = "".join(blocks) or '<p class="muted">形式化用例里没有附原文。</p>'
-    fixtures = case.get("fixtures") or {}
-    pre = "".join(f'<li>{E(p)}{f" → <code>{E(fixtures[p])}</code>" if fixtures.get(p) else ""}</li>'
-                  for p in case.get("preconditions", [])) or "<li>无</li>"
-    texts = (f'<div class="grid2"><div class="card"><h2>原始用例（原文）</h2>'
-             f'<div class="muted">「→ 步骤 n」表示这一条翻译成了第几步；运行前已检查每一条都被覆盖。</div>{orig_html}</div>'
-             f'<div class="card"><h2>前提条件（翻译后）</h2>'
-             f'<div class="muted">每条都在词表里登记过，箭头后面是负责建立并确认它的 fixture（公共 setup / teardown，写一次全部用例共用）。</div>'
-             f'<ul class="prelist">{pre}</ul></div></div>')
-
-    # 文字 | 代码 | 截图
     ops = {int(k): v for k, v in (items.get("操作步骤") or {}).items()}
     exps = {int(k): v for k, v in (items.get("期望结果") or {}).items()}
-    fname = E(code.get("file", "").split("/")[-1])
+    fname = code.get("file", "").split("/")[-1]
     rows = []
     for sn in sorted(steps):
         recs = steps[sn]
@@ -733,48 +824,47 @@ def case_view(run: dict, case: dict, index: int) -> str:
                       + (f'<div><span class="t">期望{n}</span>{E(exps[n])}</div>' if n in exps else "")
                       for n in step_from[sn])
         act = actions_code.get(sn)
+        where = (f'<details class="codeline"><summary>对应代码：{E(fname)} 第 {act[0][0]} 行</summary>{code_html(act)}</details>'
+                 if act else '<div class="codeline muted">对应代码：没有单独的操作语句（操作写在检查里，或由前提条件完成）</div>')
         rows.append(
             f'<div class="steprow" id="cp-{E(cid)}-s{sn}"><div class="c c-text">'
             f'<div class="lbl"><span class="num">{sn}</span>步骤 {sn} · 操作</div><div class="act">{E(recs[0]["action"])}</div>'
-            + (f'<div class="from">{src}</div>' if src else "") + '</div>'
-            f'<div class="c c-code"><div class="lbl">操作代码 <span class="muted">{fname}</span></div>'
-            + (code_html(act) if act else '<div class="nocode">没有单独的操作语句：操作写在下面的检查语句里（比如查询用例库），或者已由前提条件的 fixture 完成。</div>')
-            + '</div></div>')
+            + (f'<div class="from">{src}</div>' if src else "") + f'{where}</div></div>')
         for r in recs:
             cp = r["cp"]
             k = RUN_KIND.get(r["status"], "skip")
             snippet = checks_code.get(cp)
             ra = (f'<dl class="ra"><dt>判定</dt><dd>{E(r.get("rule") or "—")}</dd>'
                   f'<dt>实际</dt><dd class="{"bad" if k == "fail" else ""}">{E(r.get("actual") or "—")}</dd></dl>')
+            where = (f'<details class="codeline"><summary>对应代码：{E(fname)} 第 {lines.get(cp, "—")} 行'
+                     + (f' · 截图 {E(r["file"])}' if r.get("file") else "") + '</summary>'
+                     + (code_html(snippet) if snippet else "")
+                     + (f'<dl class="tr"><dt>sha256</dt><dd><code>{E(r["sha256"])}</code></dd>'
+                        f'<dt>标注</dt><dd>{E(r.get("highlight") or "—")}</dd></dl>' if r.get("file") else "")
+                     + '</details>')
             if r.get("file"):
                 key = f"{E(cid)}|{E(cp)}"
-                review = (f'<div class="cpreview" data-cp="{E(cp)}"><span class="st"></span>'
-                          f'<label class="flagbox"><input type="checkbox" data-role="flag" data-k="{key}">这个监测点有问题</label>'
-                          f'<input type="text" class="why" data-role="reason" data-k="{key}" hidden '
-                          f'placeholder="哪里有问题（必填），例如：框错了元素 / 预期写错 / 判定不该只看「可见」"></div>')
-                trace = (f'<details class="trace"><summary>追溯信息</summary><dl>'
-                         f'<dt>截图</dt><dd>{E(r["file"])}</dd><dt>sha256</dt><dd><code>{E(r["sha256"])}</code></dd>'
-                         f'<dt>标注</dt><dd>{E(r.get("highlight") or "—")}</dd></dl></details>')
                 shot = (f'<figure class="shot"><button data-case="{E(cid)}" data-shot="{shot_at[cp]}" title="点击看大图">'
-                        f'<img loading="lazy" data-img="{E(cid)}/{E(cp)}" alt="监测点 {E(cp)} 截图"></button></figure>{review}')
+                        f'<img loading="lazy" data-img="{E(cid)}/{E(cp)}" alt="监测点 {E(cp)} 截图"></button></figure>'
+                        f'<div class="cpreview" data-cp="{E(cp)}"><span class="st"></span>'
+                        f'<label class="flagbox"><input type="checkbox" data-role="flag" data-k="{key}">这个监测点有问题</label>'
+                        f'<input type="text" class="why" data-role="reason" data-k="{key}" hidden '
+                        f'placeholder="哪里有问题（必填），例如：框错了元素 / 预期写错 / 判定不该只看「可见」"></div>')
             else:
-                trace = ""
                 shot = '<div class="noshot">未执行，没有截图<br>前面的监测点已经失败，这一条没有跑到</div>'
+            flag = {"fail": '<div class="failnote">✘ 在这里失败</div>', "skip": ""}.get(k, "")
             rows.append(
-                f'<article class="cprow" id="cp-{E(cid)}-{E(cp)}">'
-                f'<div class="c c-text"><div class="lbl"><span class="cpid">{E(cp)}</span>监测点 · 预期</div>'
-                f'<div class="expect">{E(r["expect"])}</div>'
-                f'<div class="runline"><span class="pair"><span class="lab">运行</span>{run_chip(r["status"])}</span></div></div>'
-                f'<div class="c c-code"><div class="lbl">检查代码 <span class="muted">{fname}:{lines.get(cp, "—")}</span></div>'
-                + (code_html(snippet) if snippet else '<div class="nocode">没找到这一行代码</div>')
-                + f'{ra}{trace}</div><div class="c c-shot">{shot}</div></article>')
-    chain = (f'<h2>文字 → 代码 → 截图</h2><div class="muted">一行一个监测点：左边是翻译后的预期，中间是实际执行的那条检查语句，'
-             f'右边是这条语句截下的图。每个监测点恰好一条检查语句、一张截图，运行前后框架都核对过；这些内容全部由代码从用例文件、'
-             f'源码和运行记录生成。</div>'
-             f'<div class="chain"><div class="chainhead"><div><b>文字</b>原文 → 翻译后的步骤和预期</div>'
-             f'<div><b>代码</b>实际执行的语句</div><div><b>截图</b>这条检查语句截的图</div></div>{"".join(rows)}</div>')
+                f'<article class="cprow is-{k}" id="cp-{E(cid)}-{E(cp)}">'
+                f'<div class="c c-text">{flag}<div class="lbl"><span class="cpid">{E(cp)}</span>监测点 · 预期'
+                f'<span class="chip {k}">运行{E(r["status"])}</span></div>'
+                f'<div class="expect">{E(r["expect"])}</div>{ra}{where}</div>'
+                f'<div class="c c-shot">{shot}</div></article>')
+    chain = (f'<h2>逐条对应：预期 → 截图</h2><div class="muted">一行一个监测点：左边是翻译后的预期和判定结果，右边是这一条检查截的图。'
+             f'每个监测点恰好一次检查、一张截图（运行前后框架都核对过），对应的代码行写在左下角，点开能看。'
+             f'这些内容全部由代码从用例文件和运行记录生成。</div>'
+             f'<div class="chain"><div class="chainhead"><div><b>文字</b>原文 → 翻译后的步骤和预期 → 判定</div>'
+             f'<div><b>截图</b>这一条检查截的图</div></div>{"".join(rows)}</div>')
 
-    # 人工审核：放在最后，看完证据再下结论
     points = [r for r in records if r.get("file")]
     checklist = "".join(
         f'<div class="rvrow"><label><input type="checkbox" data-role="flag" data-k="{E(cid)}|{E(r["cp"])}">'
@@ -783,7 +873,7 @@ def case_view(run: dict, case: dict, index: int) -> str:
         f'placeholder="哪里有问题（必填）"></div>' for r in points)
     review = (f'<div class="card rvcase" id="rv-{E(cid)}" data-case="{E(cid)}">'
               f'<div class="rvhead"><b>人工审核</b><span class="casestate"></span></div>'
-              f'<div class="muted" style="margin-top:4px">看完上面的原文、代码和截图再下结论：监测点找得对不对、判定合不合理。'
+              f'<div class="muted" style="margin-top:4px">看完上面的原文和截图再下结论：监测点找得对不对、判定合不合理。'
               f'和运行通过与否无关，运行失败的用例也可以「通过」（失败成立、证据正确）。</div>'
               + (f'<div class="rvbtns"><button class="rvb ok" aria-pressed="false">✓ 通过</button>'
                  f'<button class="rvb ng" aria-pressed="false">✗ 不通过</button>'
@@ -796,37 +886,17 @@ def case_view(run: dict, case: dict, index: int) -> str:
 
     callouts = ""
     if case.get("error"):
-        callouts += f'<div class="callout fail"><b>运行失败信息</b><pre>{E(case["error"])}</pre></div>'
+        bad = next((r for r in records if RUN_KIND.get(r["status"]) == "fail"), None)
+        where = (f'在监测点 <a href="#{E(cid)}/{E(bad["cp"])}">{E(bad["cp"])}</a>（{E(bad["expect"])}）失败。'
+                 if bad else "在第一个监测点之前就出错了。")
+        callouts += (f'<div class="callout fail"><b>运行失败：</b>{where}'
+                     f'<details><summary>原始报错</summary><pre>{E(case["error"])}</pre></details></div>')
     if case.get("problems"):
         callouts += ('<div class="callout warn"><b>证据问题</b><ul>'
                      + "".join(f"<li>{E(p)}</li>" for p in case["problems"]) + "</ul></div>")
-
-    env = run.get("env", {})
-    return (f'<section class="view" data-view="{E(cid)}" hidden><header class="top"><div class="in">'
-            f'<nav class="crumb"><a href="#home">{E(run["title"])}</a><span>›</span><b>{E(cid)}</b></nav>'
-            f'<div class="actions">{PROGRESS}{nav}</div></div></header><main class="wrap">'
-            f'<div class="muted">第 {index + 1} / {len(cases)} 条</div>'
-            f'<h1><span class="id">{E(cid)}</span>{E(case.get("title", ""))}</h1>'
-            f'<div class="meta"><span class="pair"><span class="lab">运行结果</span>{run_chip(case["outcome"])}</span>'
-            f'<span class="pair"><span class="lab">人工审核</span><span class="casestate"></span></span>'
-            f'<span>被测版本 {E(str(env.get("被测版本", "—")))}</span><span>耗时 {case.get("duration", 0):.1f}s</span></div>'
-            f'{callouts}{texts}{chain}{_source_block(code)}{review}'
-            f'<div class="bottomnav">{nav}</div></main></section>')
-
-
-def _source_block(code) -> str:
-    if not code.get("source"):
-        return ""
-    marks = {}
-    for cp, line in code.get("refs", {}).items():
-        marks.setdefault(line, []).append(cp)
-    out = []
-    for i, text in enumerate(code["source"].rstrip("\n").split("\n")):
-        no = code["start"] + i
-        tag = f'<i>← 监测点 {", ".join(marks[no])}</i>' if no in marks else ""
-        out.append(f'<div class="{"mark" if no in marks else ""}"><span class="ln">{no}</span><span>{E(text)}{tag}</span></div>')
-    return (f'<details class="code"><summary>整个用例函数 {E(code.get("file", ""))}（监测点所在行已标出）</summary>'
-            f'<pre class="code">{"".join(out)}</pre></details>')
+    body = (f'{callouts}<div class="grid2">{_original_card(case, steps, step_from, failed_steps)}{_pre_card(case)}</div>'
+            f'{chain}{review}')
+    return _page(run, case, index, body)
 
 
 # ---------------- 文件 ----------------
@@ -837,7 +907,6 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
     cases = run["cases"]
     embedded, meta_cases, blobs = [], [], []
     for c in cases:
-        checks_code, _ = code_map(c.get("code", {}), c.get("records", []))
         points = []
         for r in c.get("records", []):
             if not r.get("file"):
@@ -851,9 +920,10 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
                            "stale": {k: m.get(k, "") for k in ("verdict", "reviewer", "time")} if m and m["state"] == "stale" else None})
         shots = [{"cp": r["cp"], "step": r["step"], "action": r["action"], "expect": r["expect"],
                   "rule": r.get("rule", ""), "actual": r.get("actual", ""), "status": r["status"],
-                  "kind": RUN_KIND.get(r["status"], "skip"), "code": checks_code.get(r["cp"], [])}
+                  "kind": RUN_KIND.get(r["status"], "skip")}
                  for r in c.get("records", []) if r.get("file")]
         meta_cases.append({"id": c["id"], "title": c.get("title", ""), "outcome": c["outcome"], "points": points,
+                           "pending": c.get("stage", "") if c["outcome"] == "未转化" else "",
                            "unrun": sum(1 for r in c.get("records", []) if not r.get("file")),
                            "expects": {r["cp"]: r["expect"] for r in c.get("records", [])}, "shots": shots})
     meta = {"doc_id": hashlib.sha1(f'{run["title"]}|{run["started"]}'.encode()).hexdigest()[:12],
@@ -871,8 +941,10 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
            f'<script type="application/json" id="ek-run">{j(meta)}</script>'
            f'<script type="application/json" id="ek-reviews">{j(saved)}</script>'
            f'{"".join(blobs)}<script>{JS}</script></body></html>')
-    ok = sum(c["outcome"] == "通过" for c in cases)
-    return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ok": ok, "shots": len(blobs)}
+    ran = [c for c in cases if c["outcome"] != "未转化"]
+    ok = sum(c["outcome"] == "通过" for c in ran)
+    return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ran": len(ran), "ok": ok,
+                 "pending": len(cases) - len(ran), "shots": len(blobs)}
 
 
 def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = None) -> list[Path]:
@@ -886,8 +958,9 @@ def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = Non
         f.write_text(doc, encoding="utf-8")
         files.append(f)
         size = f.stat().st_size / 1024 / 1024
+        extra = f"，另有 {s['pending']} 条未转化" if s["pending"] else ""
         rows.append(f'<tr><td><a href="{f.name}"><b>{E(s["title"])}</b></a></td><td class="muted">{E(s["started"])}</td>'
-                    f'<td>{run_chip("通过") if s["ok"] == s["total"] else run_chip("失败")}　{s["ok"]} / {s["total"]} 条</td>'
+                    f'<td>{run_chip("通过") if s["ok"] == s["ran"] else run_chip("失败")}　{s["ok"]} / {s["ran"]} 条通过{extra}</td>'
                     f'<td><a class="btn" href="{f.name}">打开</a> <a class="btn" href="{f.name}" download>下载（{size:.1f} MB）</a></td></tr>')
     index = (f'<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
              f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'

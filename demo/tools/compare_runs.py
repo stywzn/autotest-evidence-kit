@@ -14,7 +14,10 @@ def load(run_dir: Path) -> dict:
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     points = {}
     for case in run["cases"]:
-        manifest = json.loads((run_dir / case["id"] / "manifest.json").read_text(encoding="utf-8"))
+        path = run_dir / case["id"] / "manifest.json"
+        if not path.exists():  # 未转化的用例没有运行，也就没有证据
+            continue
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         for r in manifest["records"]:
             points[f"{case['id']} {r['cp']}"] = (r["status"], r["sha256"])
     return points
