@@ -30,7 +30,7 @@ import pytest
 import yaml
 
 from .evidence import Evidence
-from .lint import checkpoint_calls, lint_case_file
+from .lint import checkpoint_calls, data_sources_used, lint_case_file
 
 SCHEMA_VERSION = 1  # run.json / manifest.json 的格式版本：平台适配层按它解析
 
@@ -70,11 +70,12 @@ def add_versions(config, **versions):
 # ---- 形式化用例 ----
 
 def load_specs(spec_dir: Path) -> dict:
-    """读 specs 目录下所有 yaml：cases 是用例列表，preconditions 是前提条件词表。"""
-    cases, vocab, problems = {}, {}, []
+    """读 specs 目录下所有 yaml：cases 是用例列表，preconditions 是前提条件词表，data_sources 是登记过的数据源。"""
+    cases, vocab, sources, problems = {}, {}, {}, []
     for f in sorted(spec_dir.rglob("*.yaml")):
         data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
         vocab.update(data.get("preconditions") or {})
+        sources.update(data.get("data_sources") or {})
         for c in data.get("cases") or []:
             cid = str(c.get("id", ""))
             if not cid or cid in cases:
@@ -120,7 +121,7 @@ def load_specs(spec_dir: Path) -> dict:
                           "checkpoints": checkpoints}
     for c in cases.values():  # 报告里展示「前提条件 → 由哪个 fixture 建立」
         c["fixtures"] = {p: vocab.get(p, "") for p in c["preconditions"]}
-    return {"cases": cases, "vocab": vocab, "problems": problems}
+    return {"cases": cases, "vocab": vocab, "sources": sources, "problems": problems}
 
 
 def _numbered(text) -> dict[int, str]:
@@ -224,6 +225,14 @@ def _match_checkpoints(item, info) -> list[str]:
     """运行前静态对账：代码里的 ev.check* 编号和形式化用例的监测点必须一一对应。"""
     path = Path(item.path)
     calls, problems = checkpoint_calls(path, item.originalname)
+    # 数据核对只能用登记过的数据源：「库」到底指什么、在哪看，先写清楚，不让人或 AI 自己去理解
+    used, more = data_sources_used(path, item.originalname)
+    problems += more
+    sources = _specs(item.config)["sources"]
+    for name, line in used:
+        if name not in sources:
+            problems.append(f"{path.name}:{line} 数据源「{name}」没在词表里登记（specs 的 data_sources）："
+                            f"原文没要求的核对不要加；要加，先登记这个数据源是什么、从哪看")
     cps = info["checkpoints"]
     seen = Counter(cp for cp, _ in calls)
     # 记下「监测点 → 代码行」和用例函数源码，报告里能从文字一路追到代码

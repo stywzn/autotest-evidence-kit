@@ -1,8 +1,9 @@
 """用例代码的静态检查：规则写成代码，人或 AI 写的用例不合规，收集阶段（还没运行）就失败。
 
-两类检查：
+三类检查：
   lint_case_file     不许绕过 ev：直接 expect / 截图 / 固定等待 / 跳过 / 裸 assert
   checkpoint_calls   找出一个用例函数里所有 ev.check* 调用的监测点编号，用来和形式化用例对账
+  data_sources_used  找出 ev.check_data 用到的数据源名，用来和登记过的数据源对账
 """
 from __future__ import annotations
 
@@ -58,3 +59,22 @@ def checkpoint_calls(path: Path, func_name: str) -> tuple[list[tuple[str, int]],
             else:
                 problems.append(f"{path.name}:{node.lineno} 监测点编号要写成字面量（如 \"2.1\"），才能和用例对账")
     return calls, problems
+
+
+def data_sources_used(path: Path, func_name: str) -> tuple[list[tuple[str, int]], list[str]]:
+    """返回 ([(数据源名, 行号)], [问题])。ev.check_data 的第二个参数是数据源名，必须写成字面量。"""
+    fn = next((n for n in ast.walk(_tree(path))
+               if isinstance(n, ast.FunctionDef) and n.name == func_name), None)
+    if fn is None:
+        return [], []
+    used, problems = [], []
+    for node in ast.walk(fn):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "check_data"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "ev"):
+            arg = node.args[1] if len(node.args) > 1 else None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                used.append((arg.value, node.lineno))
+            else:
+                problems.append(f"{path.name}:{node.lineno} 数据源名要写成字面量（ev.check_data 的第二个参数）")
+    return used, problems

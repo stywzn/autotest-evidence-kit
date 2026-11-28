@@ -89,6 +89,10 @@ SCENARIOS = {
     "套件里有翻译了、代码还没写的用例：照常收集，标未转化": (
         GOOD, "cases: [TC-1, TC-3]\n", 0, "TC-3 形式化步骤已写好，代码还没写", SPEC + SPEC_NO_CODE),
     "原文第 2 条没被翻译覆盖": (GOOD, None, 4, "原文第 2 条没有被任何步骤覆盖", SPEC_MISSING),
+    "数据核对用了没登记的数据源（自己去查后台库）": (
+        GOOD.replace('ev.check("1.2", app.locator("button"), visible=True)',
+                     'ev.check_data("1.2", "后台 tests 表", [], lambda r: True, count=0)'),
+        None, 4, "数据源「后台 tests 表」没在词表里登记"),
     "from 引用了原文里没有的条目": (GOOD, None, 4, "原文里没有这一条", SPEC.replace("from: [1, 2]", "from: [1, 2, 9]")),
 }
 
