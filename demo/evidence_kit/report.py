@@ -894,7 +894,7 @@ def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = Non
              f'<link rel="icon" href="data:,"><title>测试运行</title><style>{CSS}</style></head><body><main class="wrap"><h1>测试运行</h1>'
              f'<div class="muted">一轮运行只跑一个套件，生成一个审阅包（单个 HTML，图片内嵌）。下载后用浏览器打开，逐条给结论，'
              f'全部审完点「完成审核」签一次名，得到新的审阅包发出去。这里列的是 CI 里互相独立的几轮运行，'
-             f'其中两轮故意注入了缺陷，用来展示失败时报告的样子。</div>'
+             f'「注入缺陷」那一轮故意改坏了被测系统，用来展示失败时报告的样子。</div>'
              f'<div class="tablewrap" style="margin-top:18px"><table class="overview"><thead><tr><th>运行</th><th>开始</th>'
              f'<th>运行结果</th><th></th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></main></body></html>')
     (out / "index.html").write_text(index, encoding="utf-8")
