@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evidence_kit.plugin import add_run_info
+from evidence_kit.plugin import add_run_info, add_versions
 from steps import case_row, create_case
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,11 +22,13 @@ def app(page, request):
     bug = request.config.getoption("--app-bug")
     page.set_default_timeout(10_000)  # 操作 10 秒还做不了就算失败，别等默认的 30 秒
     page.goto(APP_URL + (f"?bug={bug}" if bug else ""))
-    version = page.evaluate("window.APP_VERSION")
-    add_run_info(request.config, 被测版本=version, 已确认版本=CONFIRMED["app"])
-    if version != CONFIRMED["app"]:
-        pytest.exit(f"被测版本 {version} 不是已确认版本 {CONFIRMED['app']}：只对已确认版本出测试结论",
-                    returncode=3)
+    got = {"上位机版本": page.evaluate("window.APP_VERSION"), "VI 版本": page.evaluate("window.VI_VERSION")}
+    want = {"上位机版本": CONFIRMED["app"], "VI 版本": CONFIRMED["vi"]}
+    add_versions(request.config, **got)
+    add_run_info(request.config, 已确认版本=" / ".join(want.values()))
+    wrong = [f"{k} {got[k]}（已确认 {want[k]}）" for k in want if got[k] != want[k]]
+    if wrong:
+        pytest.exit(f"不是已确认版本：{'；'.join(wrong)}。只对已确认版本出测试结论", returncode=3)
     yield page
     # teardown：真实项目在这里退出登录、关掉弹窗等
 

@@ -53,13 +53,18 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "case(id): 这段代码实现的是哪条形式化用例")
     config.stash[_RESULTS] = {}
     config.stash[_CODE] = {}
-    config.stash[_META] = {"suite": None, "t0": time.time(), "env": {},
+    config.stash[_META] = {"suite": None, "t0": time.time(), "env": {}, "versions": {},
                            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
 
 
 def add_run_info(config, **info):
-    """项目层把被测版本等信息记进 run.json（报告首页会显示）。"""
+    """项目层把运行环境信息记进 run.json（留档追溯用，报告头部不显示）。"""
     config.stash[_META]["env"].update(info)
+
+
+def add_versions(config, **versions):
+    """项目层记下被测软件的版本（比如上位机版本、VI 版本），报告头部按这个顺序显示。"""
+    config.stash[_META]["versions"].update(versions)
 
 
 # ---- 形式化用例 ----
@@ -315,6 +320,7 @@ def pytest_sessionfinish(session, exitstatus):
                 "Python": platform.python_version(),
                 "代码提交": os.environ.get("GITHUB_SHA", "")[:7] or "本地"},
         "suite_file": meta.get("suite_file"),
+        "versions": meta["versions"],
         "cases": [],
     }
     order = list(meta.get("suite_ids") or [])
