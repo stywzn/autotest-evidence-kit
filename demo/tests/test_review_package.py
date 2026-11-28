@@ -100,3 +100,13 @@ def test_dump_for_ai(tmp_path):
     assert tc1["review"]["verdict"] == "通过" and tc1["testcase"] == "cases/test_demo.py::test_demo"
     shot = tmp_path / "out" / tc1["steps"][0]["checks"][0]["screenshot"]
     assert hashlib.sha256(shot.read_bytes()).hexdigest() == sha["1.1"]       # 导出的截图和记录的哈希一致
+
+
+def test_split_into_packages(tmp_path):
+    """一轮用例很多时按套件顺序切包；序号仍按整个套件算，几包的审核能合在一起回收。"""
+    run_dir, _ = make_run(tmp_path)
+    files = build([run_dir], tmp_path / "site", per=1)
+    assert [f.name for f in files] == ["run-01.html", "run-02.html"]
+    first, second = (f.read_text(encoding="utf-8") for f in files)
+    assert "第 1/2 包（1–1 条）" in first and 'id="img:TC-1/1.1"' in first and "TC-2" not in first
+    assert "第 2 / 2 条" in second and "TC-1" not in second.split("<body>")[1]

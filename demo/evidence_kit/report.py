@@ -3,6 +3,7 @@
     python -m evidence_kit.report out/regression -o site                        # → site/regression.html
     python -m evidence_kit.report out/smoke out/regression -o site              # 每轮一个文件 + site/index.html
     python -m evidence_kit.report out/regression -o site --reviews reviews.json # 带上存档审核（哈希一致才沿用）
+    python -m evidence_kit.report out/regression -o site --per 20               # 一轮 200 条：每 20 条一个审阅包
 
 一轮运行只跑一个套件，对应一个审阅包：图片内嵌，下载后双击就能看、能审。文件里分两层（用 #编号 切换视图）：
   总览  时间、套件、版本，每条用例的运行结果和人工审核
@@ -480,11 +481,11 @@ def overview_view(run: dict) -> str:
              + stat("rvbad", 0, "不通过", "fail", "c-rvbad") + stat("todo", 0, "未审", "warn", "c-todo")
              + '<input id="q" placeholder="搜索编号或标题"></div>')
     rows = []
-    for i, c in enumerate(cases, 1):
+    for c in cases:
         took = "—" if c["outcome"] == "未转化" else "%.1fs" % c.get("duration", 0)
         rows.append(
             f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
-            f'<td class="muted">{i}</td><td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
+            f'<td class="muted">{c.get("pos", "")}</td><td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
             f'<td>{E(c.get("title", ""))}</td><td>{run_chip(c["outcome"])}</td>'
             f'<td class="rv"></td><td class="muted">{took}</td></tr>')
     meta = [f'<span>{E(run["started"])}</span>', f'<span>套件 <b>{E(run.get("suite") or run["title"])}</b></span>']
@@ -569,7 +570,7 @@ def _page(run: dict, case: dict, index: int, body: str) -> str:
     return (f'<section class="view" data-view="{E(cid)}" hidden><header class="top"><div class="in">'
             f'<nav class="crumb"><a href="#home">{E(run["title"])}</a><span>›</span><b>{E(cid)}</b></nav>'
             f'<div class="actions">{PROGRESS}{nav}</div></div></header><main class="wrap">'
-            f'<div class="muted">第 {index + 1} / {len(cases)} 条</div>'
+            f'<div class="muted">第 {case.get("pos", index + 1)} / {run.get("total", len(cases))} 条</div>'
             f'<h1><span class="id">{E(cid)}</span>{E(case.get("title", ""))}</h1>'
             f'<div class="meta"><span class="pair"><span class="lab">运行结果</span>{run_chip(case["outcome"])}</span>'
             + (f'<span class="pair"><span class="lab">人工审核</span><span class="casestate"></span></span>'
@@ -684,9 +685,22 @@ def case_data(c: dict) -> dict:
             "steps": [steps[k] for k in sorted(steps)]}
 
 
-def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
-    """一轮运行 → 一个自包含 HTML（审阅包）。每张截图只嵌一份；完整数据放在文件开头。"""
+def build_doc(run_dir: Path, reviews: list[dict], part: tuple[int, int, int, int] | None = None) -> tuple[str, dict]:
+    """一轮运行 → 一个自包含 HTML（审阅包）。每张截图只嵌一份；完整数据放在文件开头。
+
+    part = (第 k 包, 共 n 包, 起, 止)：一轮用例很多时按套件顺序切成几包，每包单独审、单独发；
+    条目序号仍按整个套件算（第 23 / 200 条），审核记录按用例编号 + 截图哈希存，几包的结论能合在一起。
+    """
     run = load_run(run_dir)
+    run["total"] = len(run["cases"])
+    for i, c in enumerate(run["cases"], 1):
+        c["pos"] = i
+    stem = _safe(run_dir.name)
+    if part:
+        k, n, lo, hi = part
+        run["cases"] = run["cases"][lo:hi]
+        run["title"] = f'{run["title"]} · 第 {k}/{n} 包（{lo + 1}–{hi} 条）'
+        stem = f"{stem}-{k:02d}"
     cases = run["cases"]
     embedded, meta_cases, blobs = [], [], []
     for c in cases:
@@ -703,7 +717,7 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
     meta = {"schema": "evidence-kit/review-package@1",
             "doc_id": hashlib.sha1(f'{run["title"]}|{run["started"]}'.encode()).hexdigest()[:12],
             "title": run["title"], "suite": run.get("suite"), "started": run["started"],
-            "versions": run.get("versions") or {}, "stem": _safe(run_dir.name), "cases": meta_cases}
+            "versions": run.get("versions") or {}, "stem": stem, "cases": meta_cases}
     saved = {"saved_at": "", "reviews": embedded}
     views = overview_view(run) + "".join(case_view(run, c, i) for i, c in enumerate(cases))
 
@@ -720,17 +734,26 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
     ran = [c for c in cases if c["outcome"] != "未转化"]
     ok = sum(c["outcome"] == "通过" for c in ran)
     return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ran": len(ran), "ok": ok,
-                 "pending": len(cases) - len(ran), "shots": len(blobs)}
+                 "pending": len(cases) - len(ran), "shots": len(blobs), "stem": stem}
 
 
-def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = None) -> list[Path]:
+def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = None, per: int = 0) -> list[Path]:
+    """每轮出一个审阅包；per > 0 且这一轮用例比 per 多时，按套件顺序每 per 条出一个包。"""
     reviews = load_reviews(review_paths or [])
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     rows, files = [], []
+    jobs = []
     for d in run_dirs:
-        doc, s = build_doc(d, reviews)
-        f = out / f"{_safe(d.name)}.html"
+        total = len(json.loads((d / "run.json").read_text(encoding="utf-8"))["cases"])
+        if per and total > per:
+            n = -(-total // per)
+            jobs += [(d, (k + 1, n, k * per, min((k + 1) * per, total))) for k in range(n)]
+        else:
+            jobs.append((d, None))
+    for d, part in jobs:
+        doc, s = build_doc(d, reviews, part)
+        f = out / f"{s['stem']}.html"
         f.write_text(doc, encoding="utf-8")
         files.append(f)
         size = f.stat().st_size / 1024 / 1024
@@ -757,8 +780,9 @@ def main(argv=None):
     ap.add_argument("-o", "--out", type=Path, default=Path("site"))
     ap.add_argument("--reviews", type=Path, action="append", default=[],
                     help="已存档的审核记录（reviews.json 或其所在目录），可多次指定")
+    ap.add_argument("--per", type=int, default=0, help="每多少条用例出一个审阅包（默认一轮一个）")
     args = ap.parse_args(argv)
-    for f in build(args.runs, args.out, args.reviews):
+    for f in build(args.runs, args.out, args.reviews, args.per):
         print(f"审阅包：{f}（{f.stat().st_size / 1024 / 1024:.1f} MB）")
     print(f"入口：{args.out / 'index.html'}")
 
