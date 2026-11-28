@@ -7,8 +7,9 @@
 一轮运行只跑一个套件，对应一个审阅包：图片内嵌，下载后双击就能看、能审。文件里分两层（用 #编号 切换视图）：
   总览  时间、套件、版本，每条用例的运行结果和人工审核
   用例  对应套件条目 → 原文 → 预期与截图 → 人工审核
-人工审核以整条用例为单位：通过；或不通过，写一段原因。记录绑定这条用例全部截图的 sha256，任何一张变了就要重审。
-结论点了就记下（草稿存在浏览器里）；全部审完「完成审核」签一次名，下载带审核和签名的新审阅包。
+人工审核以整条用例为单位：通过；或不通过，可以写一段原因（最多 500 字，可不写）。记录绑定这条用例全部截图的 sha256，任何一张变了就要重审。
+结论点了就记下（草稿存在浏览器里）；全部审完点「保存审核结果」，下载带审核结论的新审阅包。
+文件开头有两段 JSON（#ek-run、#ek-reviews），程序和 AI 直接读这两段就有全部内容。
 回收用 python -m evidence_kit.reviews。
 """
 from __future__ import annotations
@@ -129,7 +130,6 @@ code{font:12px Consolas,monospace}
 .rvb.ok:hover,.rvb.ok[aria-pressed=true]{border-color:var(--pass);color:var(--pass);background:var(--pass-bg)}
 .rvb.ng:hover,.rvb.ng[aria-pressed=true]{border-color:var(--fail);color:var(--fail);background:var(--fail-bg)}
 textarea.reason{display:block;width:100%;margin-top:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical;min-height:72px}
-textarea.reason.need{border-color:var(--fail)}
 .bottomnav{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:28px}
 /* 浮层 */
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:80;background:#1d2129;color:#fff;
@@ -138,8 +138,6 @@ padding:10px 16px;border-radius:8px;font-size:13px;max-width:min(640px,calc(100%
 .dlg{background:var(--card);border-radius:12px;padding:20px 22px;width:min(520px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.25)}
 .dlg h2{margin:0}
 .dlg .tiles{margin:14px 0 4px}
-.dlg label{display:flex;gap:10px;align-items:center;margin:16px 0 4px;font-weight:600}
-.dlg input{flex:1;border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-weight:400}
 .dlg .rvact{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap} .rverr{color:var(--fail);font-size:13px}
 .lb{position:fixed;inset:0;z-index:50;background:rgba(12,14,18,.92);display:grid;grid-template-rows:auto minmax(0,1fr);padding:12px}
 .lb .bar{display:flex;justify-content:space-between;align-items:center;color:#fff;gap:8px;padding:0 4px 10px;flex-wrap:wrap}
@@ -159,19 +157,24 @@ LIGHTBOX = ('<div class="lb" id="lb" hidden><div class="bar"><span class="pos"><
             '<div class="toast" id="toast" hidden></div>')
 
 FINISH = ('<div class="modal" id="finish" hidden><div class="dlg" role="dialog" aria-labelledby="finishTitle">'
-          '<h2 id="finishTitle">完成审核</h2><div class="sum"></div>'
-          '<label>审核人 <input id="signer" autocomplete="name"></label>'
-          '<div class="rvact"><button class="btn primary" id="doFinish">签名并保存</button>'
-          '<button class="btn" id="cancelFinish">取消</button><span class="rverr"></span></div></div></div>')
+          '<h2 id="finishTitle">保存审核结果</h2><div class="sum"></div>'
+          '<div class="rvact"><button class="btn primary" id="doFinish">保存</button>'
+          '<button class="btn" id="cancelFinish">取消</button></div></div></div>')
 
 JS = r"""
 const PRISTINE = document.documentElement.outerHTML;   // 脚本改动页面之前留一份原样；保存时只替换审核数据
 const RUN = JSON.parse(document.getElementById('ek-run').textContent);
 const SAVED = JSON.parse(document.getElementById('ek-reviews').textContent);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const KIND = {'通过': 'pass', '失败': 'fail', '出错': 'fail', '证据不完整': 'warn', '未执行': 'skip'};
+RUN.cases.forEach(c => {   // 从检测步骤里取出有截图的断言：points 用来绑定审核，shots 用来看大图
+  const checks = c.steps.flatMap(s => s.checks.map(k => ({...k, step: s.step, action: s.action})));
+  c.shots = checks.filter(k => k.sha256).map(k => ({...k, kind: KIND[k.status] || 'skip'}));
+  c.points = c.shots.map(k => ({cp: k.cp, sha: k.sha256}));
+});
 const CASES = Object.fromEntries(RUN.cases.map(c => [c.id, c]));
 const ORDER = RUN.cases.map(c => c.id);
-const DRAFT = `ek-draft:${RUN.doc_id}:${SAVED.signed || 'new'}`;
+const DRAFT = `ek-draft:${RUN.doc_id}:${SAVED.saved_at || 'new'}`;
 // 审核记录以整条用例为单位，绑定这条用例全部截图的 sha256（evidence），任何一张变了就要重审
 const evidence = c => Object.fromEntries(c.points.map(p => [p.cp, p.sha]));
 const sameEv = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b || {}).sort());
@@ -219,7 +222,6 @@ function caseState(c) {
 }
 const done = s => s.k === 'pass' || s.k === 'fail';
 const chip = s => s.k === 'none' ? '<span class="muted">—</span>' : `<span class="chip ${s.k}">${esc(s.label)}</span>`;
-const noReason = () => ORDER.filter(id => ui.choice[id] === 'fail' && !(ui.reason[id] || '').trim());
 const todoIds = () => ORDER.filter(id => reviewable(CASES[id]) && !done(caseState(CASES[id])));
 function counts() {
   const n = {pass: 0, fail: 0, todo: 0};
@@ -239,7 +241,7 @@ function nextTodo(after) {   // 从 after 往后找下一条还没审的，找�
 function commit(cid) {
   const c = CASES[cid], ch = ui.choice[cid], reason = (ui.reason[cid] || '').trim();
   store.delete(cid);
-  if (ch === 'pass' || (ch === 'fail' && reason))
+  if (ch === 'pass' || ch === 'fail')   // 不通过可以不写原因
     store.set(cid, {case: cid, verdict: ch === 'pass' ? '通过' : '不通过', reason: ch === 'pass' ? '' : reason,
                     time: now(), evidence: evidence(c)});
   unsent = true; keep(); render();
@@ -256,7 +258,6 @@ RUN.cases.forEach(c => {
 function render() {
   RUN.cases.forEach(c => {
     const s = caseState(c), el = EL[c.id], ch = ui.choice[c.id];
-    const reason = ch === 'fail' ? (ui.reason[c.id] || '').trim() : '';
     el.row.dataset.rv = s.k;
     el.row.querySelector('.rv').innerHTML = chip(s);   // 一级页面只给状态，原因在二级页面
     el.states.forEach(e => e.innerHTML = chip(s));
@@ -264,9 +265,8 @@ function render() {
     el.ok.setAttribute('aria-pressed', ch === 'pass'); el.ng.setAttribute('aria-pressed', ch === 'fail');
     el.reset.hidden = !ch; el.text.hidden = ch !== 'fail';
     if (el.text !== document.activeElement) el.text.value = ui.reason[c.id] || '';
-    el.text.classList.toggle('need', ch === 'fail' && !reason);
     el.box.classList.toggle('is-pass', s.k === 'pass'); el.box.classList.toggle('is-fail', s.k === 'fail');
-    el.stale.textContent = s.k === 'warn' ? `上次 ${c.stale.verdict}${c.stale.reason ? '：' + c.stale.reason : ''}（${c.stale.reviewer} · ${c.stale.time}），截图已变` : '';
+    el.stale.textContent = s.k === 'warn' ? `上次 ${c.stale.verdict}${c.stale.reason ? '：' + c.stale.reason : ''}（${c.stale.time}），截图已变` : '';
     const nx = nextTodo(c.id);
     el.next.href = nx ? `#${nx}` : '#home'; el.next.textContent = nx ? `下一条未审：${nx} →` : '返回总览';
     el.next.classList.toggle('primary', done(s));
@@ -297,23 +297,19 @@ function showImages(view) {
   });
 }
 
-// ---- 完成审核：签一次名，下载新的审阅包（原文件不变） ----
-const fin = document.getElementById('finish'), signer = document.getElementById('signer');
+// ---- 保存审核结果：下载新的审阅包，审核结论写在里面（原文件不变） ----
+const fin = document.getElementById('finish');
 const idLinks = ids => ids.map(id => `<a href="#${esc(id)}" data-go="${esc(id)}">${esc(id)}</a>`).join('、');
 function openFinish() {
-  const n = counts(), miss = noReason(), todo = todoIds();
+  const n = counts(), todo = todoIds();
   fin.querySelector('.sum').innerHTML =
     `<div class="tiles"><div class="tile pass"><b>${n.pass}</b><span>通过</span></div>` +
     `<div class="tile fail"><b>${n.fail}</b><span>不通过</span></div><div class="tile warn"><b>${n.todo}</b><span>未审</span></div></div>` +
-    (miss.length ? `<div class="callout fail">不通过缺原因：${idLinks(miss)}</div>` : '') +
     (todo.length ? `<div class="callout warn">未审：${idLinks(todo)}</div>` : '');
   fin.querySelectorAll('[data-go]').forEach(a => a.onclick = e => {
     e.preventDefault(); fin.hidden = true; location.hash = a.dataset.go;
     setTimeout(() => EL[a.dataset.go].box && EL[a.dataset.go].box.scrollIntoView({block: 'center'}), 50); });
-  fin.querySelector('.rverr').textContent = '';
-  document.getElementById('doFinish').disabled = miss.length > 0;
-  if (!signer.value) { try { signer.value = localStorage.getItem('ek-reviewer') || ''; } catch (e) {} }
-  fin.hidden = false; signer.focus();
+  fin.hidden = false; document.getElementById('doFinish').focus();
 }
 function download(text, filename) {
   const a = document.createElement('a');
@@ -322,16 +318,12 @@ function download(text, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 function doFinish() {
-  const name = signer.value.trim();
-  if (noReason().length) return;
-  if (!name) { fin.querySelector('.rverr').textContent = '请填审核人'; signer.focus(); return; }
-  try { localStorage.setItem('ek-reviewer', name); } catch (e) {}
-  const signed = now();
-  const reviews = ORDER.map(id => store.get(id)).filter(Boolean).map(r => ({...r, reviewer: r.reviewer || name}));
-  const payload = JSON.stringify({reviewer: name, signed, reviews}).replace(/</g, '\\u003c');
+  const savedAt = now();
+  const reviews = ORDER.map(id => store.get(id)).filter(Boolean);
+  const payload = JSON.stringify({saved_at: savedAt, reviews}).replace(/</g, '\\u003c');
   const text = '<!doctype html>\n' + PRISTINE.replace(
     /(<script type="application\/json" id="ek-reviews">)[\s\S]*?(<\/script>)/, (m, a, b) => a + payload + b);
-  const file = `${RUN.stem}-已审-${name.replace(/[\\/:*?"<>|\s]+/g, '_')}-${signed.replace(/\D/g, '').slice(0, 12)}.html`;
+  const file = `${RUN.stem}-已审-${savedAt.replace(/\D/g, '').slice(0, 12)}.html`;
   download(text, file);
   unsent = false; keep(); fin.hidden = true; render();
   toast(`已下载：${file}`);
@@ -413,7 +405,6 @@ document.querySelectorAll('[data-shot]').forEach(b => b.onclick = () => showShot
 document.getElementById('finishBtn').onclick = openFinish;
 document.getElementById('doFinish').onclick = doFinish;
 document.getElementById('cancelFinish').onclick = () => fin.hidden = true;
-signer.addEventListener('keydown', e => { if (e.key === 'Enter') doFinish(); });
 fin.addEventListener('click', e => { if (e.target === fin) fin.hidden = true; });
 ORDER.forEach(cid => {
   const el = EL[cid];
@@ -423,7 +414,7 @@ ORDER.forEach(cid => {
   el.reset.onclick = () => { delete ui.choice[cid]; delete ui.reason[cid]; commit(cid); };
   el.text.oninput = () => { ui.reason[cid] = el.text.value; commit(cid); };
 });
-if (SAVED.signed) { const b = document.getElementById('signed'); b.textContent = `${SAVED.reviewer} 已签名 · ${SAVED.signed}`; b.hidden = false; }
+if (SAVED.saved_at) { const b = document.getElementById('signed'); b.textContent = `审核已保存 · ${SAVED.saved_at}`; b.hidden = false; }
 render(); route();
 """
 
@@ -501,7 +492,7 @@ def overview_view(run: dict) -> str:
     return (f'<section class="view" data-view="home"><header class="top"><div class="in">'
             f'<nav class="crumb"><b>{E(run["title"])}</b><span class="signed" id="signed" hidden></span></nav>'
             f'<div class="actions">{PROGRESS}<a class="btn" id="goTodo" href="#home">下一条未审 →</a>'
-            f'<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
+            f'<button class="btn" id="finishBtn">保存审核结果</button></div></div></header>'
             f'<main class="wrap"><h1>{E(run["title"])}</h1><div class="meta">{"".join(meta)}</div>'
             f'<div class="callout warn" id="nokeep" hidden>浏览器不能保存草稿，关页面前先完成审核。</div>'
             f'{stats}'
@@ -640,7 +631,7 @@ def case_view(run: dict, case: dict, index: int) -> str:
                   f'<button class="rvb ng" aria-pressed="false">✗ 不通过</button>'
                   f'<button class="linkbtn reset" hidden>清除</button>'
                   f'<a class="btn nexttodo" href="#home">下一条未审 →</a></div>'
-                  f'<textarea class="reason" rows="3" placeholder="不通过的原因" hidden></textarea></div>')
+                  f'<textarea class="reason" rows="3" maxlength="500" placeholder="原因" hidden></textarea></div>')
 
     callouts = ""
     if case.get("error"):
@@ -658,8 +649,43 @@ def case_view(run: dict, case: dict, index: int) -> str:
 
 # ---------------- 文件 ----------------
 
+HEAD_NOTE = """<!--
+evidence-kit 审阅包。给程序和 AI 读：不用看页面，读下面两段 JSON 就有全部内容（截图在文件末尾）。
+  #ek-run      运行数据：套件、时间、版本；每条用例的原文、前提、对应 testcase、运行结果，
+               检测步骤（操作、来自原文第几条）和每个断言（预期 / 判定 / 实际 / 运行结果 / 截图 sha256）
+  #ek-reviews  人工审核：每条用例的结论（通过 / 不通过）、原因、时间；evidence 是这条用例全部截图的 sha256，
+               截图变了结论就不算数
+  img:用例/监测点   截图 PNG 的 base64（<script type="text/plain">），sha256 和 #ek-run 里的对得上
+-->"""
+
+
+def case_data(c: dict) -> dict:
+    """一条用例的完整数据（不含图片）：报告页面和给 AI 读用的是同一份。"""
+    records = c.get("records", [])
+    checkpoints = c.get("checkpoints") or {}
+    steps: dict[int, dict] = {}
+    if records:
+        for r in records:
+            s = steps.setdefault(r["step"], {"step": r["step"], "action": r["action"],
+                                             "from": checkpoints.get(r["cp"], {}).get("from") or [], "checks": []})
+            s["checks"].append({"cp": r["cp"], "expect": r["expect"], "rule": r.get("rule") or "",
+                                "actual": r.get("actual") or "", "status": r["status"],
+                                "sha256": r.get("sha256") if r.get("file") else None})
+    else:  # 未转化：有形式化步骤就列出来，没有运行结果
+        for cp, spec in checkpoints.items():
+            s = steps.setdefault(spec["step"], {"step": spec["step"], "action": spec["action"],
+                                                "from": spec.get("from") or [], "checks": []})
+            s["checks"].append({"cp": cp, "expect": spec["expect"], "rule": "", "actual": "", "status": "未运行",
+                                "sha256": None})
+    node = re.sub(r"\[.*\]$", "", c.get("nodeid") or "")
+    return {"id": c["id"], "title": c.get("title", ""), "testcase": node or None, "outcome": c["outcome"],
+            "pending": c.get("stage", "") if c["outcome"] == "未转化" else "", "error": c.get("error"),
+            "original": c.get("original") or {}, "preconditions": c.get("preconditions") or [],
+            "steps": [steps[k] for k in sorted(steps)]}
+
+
 def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
-    """一轮运行 → 一个自包含 HTML（审阅包）。每张截图只嵌一份。"""
+    """一轮运行 → 一个自包含 HTML（审阅包）。每张截图只嵌一份；完整数据放在文件开头。"""
     run = load_run(run_dir)
     cases = run["cases"]
     embedded, meta_cases, blobs = [], [], []
@@ -672,30 +698,25 @@ def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
         m = match_review(reviews, c["id"], ev) if ev else None
         if m and m["state"] == "valid":
             embedded.append({k: v for k, v in m.items() if k != "state"})
-        shots = [{"cp": r["cp"], "step": r["step"], "action": r["action"], "expect": r["expect"],
-                  "rule": r.get("rule", ""), "actual": r.get("actual", ""), "status": r["status"],
-                  "kind": RUN_KIND.get(r["status"], "skip")} for r in c.get("records", []) if r.get("file")]
-        meta_cases.append({
-            "id": c["id"], "title": c.get("title", ""), "outcome": c["outcome"],
-            "points": [{"cp": cp, "sha": sha} for cp, sha in ev.items()],
-            "pending": c.get("stage", "") if c["outcome"] == "未转化" else "",
-            "stale": {k: m.get(k, "") for k in ("verdict", "reason", "reviewer", "time")} if m and m["state"] == "stale" else None,
-            "shots": shots})
-    meta = {"doc_id": hashlib.sha1(f'{run["title"]}|{run["started"]}'.encode()).hexdigest()[:12],
-            "title": run["title"], "started": run["started"], "stem": _safe(run_dir.name), "cases": meta_cases}
-    saved = {"reviewer": "", "signed": "", "reviews": embedded}
+        meta_cases.append({**case_data(c),
+                           "stale": {k: m.get(k, "") for k in ("verdict", "reason", "time")} if m and m["state"] == "stale" else None})
+    meta = {"schema": "evidence-kit/review-package@1",
+            "doc_id": hashlib.sha1(f'{run["title"]}|{run["started"]}'.encode()).hexdigest()[:12],
+            "title": run["title"], "suite": run.get("suite"), "started": run["started"],
+            "versions": run.get("versions") or {}, "stem": _safe(run_dir.name), "cases": meta_cases}
+    saved = {"saved_at": "", "reviews": embedded}
     views = overview_view(run) + "".join(case_view(run, c, i) for i, c in enumerate(cases))
 
     def j(obj):  # 放进 <script> 里的 JSON：把 < 转义，避免提前结束标签
-        return json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c")
+        return json.dumps(obj, ensure_ascii=False, indent=1).replace("<", "\\u003c")
 
-    doc = (f'<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
-           f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
-           f'<link rel="icon" href="data:,"><title>{E(run["title"])}</title><style>{CSS}</style></head><body>'
-           f'{views}{LIGHTBOX}{FINISH}'
+    doc = (f'<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">{HEAD_NOTE}'
+           f'<title>{E(run["title"])}</title>'
            f'<script type="application/json" id="ek-run">{j(meta)}</script>'
            f'<script type="application/json" id="ek-reviews">{j(saved)}</script>'
-           f'{"".join(blobs)}<script>{JS}</script></body></html>')
+           f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
+           f'<link rel="icon" href="data:,"><style>{CSS}</style></head><body>'
+           f'{views}{LIGHTBOX}{FINISH}{"".join(blobs)}<script>{JS}</script></body></html>')
     ran = [c for c in cases if c["outcome"] != "未转化"]
     ok = sum(c["outcome"] == "通过" for c in ran)
     return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ran": len(ran), "ok": ok,
