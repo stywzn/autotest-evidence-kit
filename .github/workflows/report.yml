@@ -53,8 +53,8 @@ jobs:
                --run-title "冒烟 · 注入缺陷：保存提示文案错（应失败）"; then
             echo "::error::注入了缺陷，冒烟却全过了：监测点没测到东西"; exit 1
           fi
-          if pytest --suite suites/regression.yaml --app-bug no_nav --evidence-dir out/regression-bug \
-               --run-title "回归 · 注入缺陷：点用例名不跳转（应失败）"; then
+          if pytest --suite suites/regression.yaml --app-bug wrong_text,no_nav --evidence-dir out/regression-bug \
+               --run-title "回归 · 注入缺陷：保存提示文案错、点用例名不跳转（应失败）"; then
             echo "::error::注入了缺陷，回归却全过了：监测点没测到东西"; exit 1
           fi
 
@@ -67,7 +67,7 @@ jobs:
           test "$code" = 3 || { echo "::error::被测版本不对却没有中止（退出码 $code）"; exit 1; }
 
       - name: 生成报告（代码从 run.json / manifest.json 生成，不经过 AI）
-        run: python -m evidence_kit.report out/smoke out/regression out/smoke-bug out/regression-bug -o site
+        run: python -m evidence_kit.report out/regression out/regression-bug -o site  # 一轮一个套件：发布回归和它的注入缺陷版
 
       - uses: actions/upload-pages-artifact@v5
         with:

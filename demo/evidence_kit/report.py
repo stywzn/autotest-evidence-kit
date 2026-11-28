@@ -4,144 +4,177 @@
     python -m evidence_kit.report out/smoke out/regression -o site              # 每轮一个文件 + site/index.html
     python -m evidence_kit.report out/regression -o site --reviews reviews.json # 带上存档审核（哈希一致才沿用）
 
-一个文件就是一份审阅包：图片内嵌，下载后双击就能看、能审，分两层：
-  总览  每条用例的运行结果和人工审核状态
-  用例  对应关系（原文条目 → 步骤 → 监测点 → 代码 → 截图），步骤与证据（预期 / 判定 / 实际 + 截图）
-审核以整条用例为单位：整条通过；或不通过，勾出有问题的监测点并写原因（没勾的视为通过）。
-记录按「用例 + 监测点 + 截图 sha256」存。「保存审核结果」会下载一个新文件，审核写在文件里面，发回即可；
+一轮运行只跑一个套件，对应一个审阅包：图片内嵌，下载后双击就能看、能审。文件里分两层（用 #编号 切换视图）：
+  总览  审核进度，每条用例的运行结果和人工审核状态
+  用例  原文 → 「文字 | 代码 | 截图」逐条对应 → 最后给审核结论
+每条用例只给结论：通过；或不通过，勾出有问题的监测点并写原因（没勾的视为通过）。结论自动记下，不用逐条保存。
+全部审完点一次「完成审核」，签名并下载一个新的审阅包，审核结论和签名写在新文件里，发给下一个人即可。
 回收用 python -m evidence_kit.reviews。
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import html
 import json
 import re
 import shutil
+import textwrap
 from pathlib import Path
 
 E = html.escape
 RUN_KIND = {"通过": "pass", "失败": "fail", "出错": "fail", "证据不完整": "warn", "未执行": "skip"}
 
 CSS = """
-:root{--bg:#f6f7f9;--card:#fff;--line:#e4e7eb;--text:#1f2329;--muted:#6b7380;--soft:#f1f3f5;
---pass:#15803d;--pass-bg:#e7f5ec;--fail:#c42b2b;--fail-bg:#fcebeb;--warn:#a15c07;--warn-bg:#fdf2df;
---skip:#6b7380;--skip-bg:#eef0f2;--accent:#2457d6;--hl:#fff8d6}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--line:#2b3039;--text:#e6e8eb;--muted:#99a2ad;
---soft:#21252c;--pass:#4ade80;--pass-bg:#14301f;--fail:#f87171;--fail-bg:#3a1818;--warn:#fbbf24;--warn-bg:#382a10;
---skip:#a1a9b4;--skip-bg:#252a31;--accent:#7aa5ff;--hl:#3a3413}}
+:root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--line:#e2e5e9;--line2:#eef0f3;--text:#1d2129;--muted:#646a73;--soft:#f7f8fa;
+--pass:#137a3a;--pass-bg:#e7f6ec;--fail:#c42b2b;--fail-bg:#fdecec;--warn:#985a00;--warn-bg:#fdf3e1;--skip:#646a73;--skip-bg:#eef0f3;
+--accent:#1f5bd8;--accent-bg:#ebf1ff;--hl:#fff6cc;--code:#f6f8fa;--shadow:0 1px 2px rgba(15,20,30,.05)}
 *{box-sizing:border-box}
+html{scroll-padding-top:64px}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
 a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
-button,input,textarea{font:inherit}
-.view[hidden]{display:none}
-.top{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px solid var(--line)}
-.top .in{max-width:1240px;margin:0 auto;padding:10px 16px;display:flex;gap:10px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+button,input,textarea{font:inherit;color:inherit}
+[hidden]{display:none!important}
+.top{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.96);border-bottom:1px solid var(--line);backdrop-filter:saturate(1.2) blur(6px)}
+.top .in{max-width:1400px;margin:0 auto;padding:9px 20px;display:flex;gap:8px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap;min-height:52px}
 .crumb{display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:13px;min-width:0}
 .crumb b{color:var(--text)}
 .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--card);color:var(--text);
 border-radius:6px;padding:4px 12px;font-size:13px;cursor:pointer;white-space:nowrap;line-height:22px}
-.btn:hover{background:var(--soft);text-decoration:none}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-.btn[aria-disabled=true]{opacity:.35;pointer-events:none}
-.who{font-size:13px;color:var(--muted);margin-right:4px} .who b{color:var(--text)}
+.btn:hover{background:var(--soft);text-decoration:none;border-color:#cfd4da}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff} .btn.primary:hover{background:#1a4fbf}
+.btn[aria-disabled=true],.btn:disabled{opacity:.4;pointer-events:none}
+.prog{font-size:13px;color:var(--muted);margin-right:4px;white-space:nowrap} .prog b{color:var(--text)}
 .linkbtn{border:0;background:none;color:var(--accent);cursor:pointer;padding:0 2px;font-size:13px}
-.wrap{max-width:1240px;margin:0 auto;padding:22px 16px 64px}
-h1{font-size:24px;line-height:1.35;margin:0 0 8px;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
-h1 .id{font-family:Consolas,monospace;color:var(--muted)}
-h2{font-size:17px;margin:30px 0 8px}
-h3{font-size:12.5px;color:var(--muted);margin:14px 0 6px;font-weight:600}
-.meta{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center}
+.wrap{max-width:1400px;margin:0 auto;padding:24px 20px 72px}
+h1{font-size:23px;line-height:1.35;margin:2px 0 8px;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+h1 .id{font:600 20px Consolas,monospace;color:var(--muted)}
+h2{font-size:17px;margin:32px 0 6px}
+h3{font-size:12.5px;color:var(--muted);margin:12px 0 4px;font-weight:600}
+.meta{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
 .muted{color:var(--muted);font-size:13px}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:0 9px;border-radius:999px;font-size:12px;line-height:22px;font-weight:600;white-space:nowrap}
 .chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .chip.pass{color:var(--pass);background:var(--pass-bg)} .chip.fail{color:var(--fail);background:var(--fail-bg)}
 .chip.warn{color:var(--warn);background:var(--warn-bg)} .chip.skip{color:var(--skip);background:var(--skip-bg)}
 .pair{display:inline-flex;gap:6px;align-items:center} .pair .lab{font-size:12px;color:var(--muted)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;box-shadow:var(--shadow)}
+.grid2{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin-top:18px}
+.card h2{margin:0 0 4px;font-size:15px}
 .callout{border-radius:10px;padding:12px 16px;margin:14px 0 0;font-size:13px}
-.callout.fail{background:var(--fail-bg)} .callout.warn{background:var(--warn-bg)}
+.callout.fail{background:var(--fail-bg)} .callout.warn{background:var(--warn-bg)} .callout.ok{background:var(--pass-bg)}
 .callout pre{margin:6px 0 0;white-space:pre-wrap;word-break:break-all;font:12px/1.55 Consolas,monospace}
-.howto{background:var(--card);border:1px dashed var(--line);border-radius:10px;padding:10px 14px;font-size:13px;margin:0 0 14px}
-.orig pre{margin:0;white-space:pre-wrap;font:inherit;background:var(--soft);border-radius:6px;padding:8px 12px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.tile b{display:block;font-size:24px;line-height:1.2} .tile span{color:var(--muted);font-size:12.5px}
+.howto{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:13px;margin:0 0 16px}
+.howto ol{margin:4px 0 0;padding-left:20px} .howto li{margin:2px 0}
+.signed{display:inline-flex;gap:6px;align-items:center;background:var(--accent-bg);color:var(--accent);border-radius:999px;padding:0 10px;font-size:12px;line-height:24px;font-weight:600}
+/* 总览 */
+.progress{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;margin:20px 0 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+.pbar{flex:1 1 240px;height:10px;border-radius:99px;background:var(--line2);overflow:hidden}
+.pbar i{display:block;height:100%;width:0;background:var(--pass);transition:width .3s}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0 16px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.tile b{display:block;font-size:22px;line-height:1.25} .tile span{color:var(--muted);font-size:12.5px}
 .tile.pass b{color:var(--pass)} .tile.fail b{color:var(--fail)} .tile.warn b{color:var(--warn)}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 10px}
-.toolbar input{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:6px;padding:4px 10px;min-width:220px}
-.seg{display:inline-flex} .seg button{border:1px solid var(--line);background:var(--card);color:var(--text);padding:4px 12px;cursor:pointer;font-size:13px;margin-left:-1px}
+.toolbar input{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:4px 10px;min-width:220px}
+.seg{display:inline-flex} .seg button{border:1px solid var(--line);background:var(--card);padding:4px 12px;cursor:pointer;font-size:13px;margin-left:-1px}
 .seg button:first-child{border-radius:6px 0 0 6px;margin-left:0} .seg button:last-child{border-radius:0 6px 6px 0}
-.seg button.on{background:var(--text);color:var(--card);border-color:var(--text)}
-.tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.seg button.on{background:var(--text);color:#fff;border-color:var(--text)}
+.tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
 table{border-collapse:collapse;width:100%}
-th,td{border-bottom:1px solid var(--line);padding:10px 14px;text-align:left;vertical-align:top}
-th{font-size:12px;color:var(--muted);font-weight:600;background:var(--soft);white-space:nowrap}
+th,td{border-bottom:1px solid var(--line2);padding:10px 14px;text-align:left;vertical-align:middle}
+th{font-size:12px;color:var(--muted);font-weight:600;background:var(--soft);white-space:nowrap;border-bottom-color:var(--line)}
 tbody tr:last-child td{border-bottom:0}
-.overview tbody tr:hover{background:var(--soft)} .overview td{vertical-align:middle}
-tr.flash{background:var(--hl)}
+.overview tbody tr{cursor:pointer} .overview tbody tr:hover{background:var(--soft)}
+tr.flash,.flash{background:var(--hl)!important}
 td.id a{font:600 13px Consolas,monospace;white-space:nowrap}
 td .sub{font-size:12px;color:var(--muted);margin-top:2px}
+td .sub.bad{color:var(--fail)}
 .empty{padding:28px;text-align:center;color:var(--muted)}
-table.trace td{font-size:13px} table.trace td.src{background:var(--soft);min-width:200px}
-table.trace .n{font:700 12px Consolas,monospace;color:var(--muted);margin-right:4px}
-table.trace img{width:120px;height:auto;border:1px solid var(--line);border-radius:4px;display:block;cursor:zoom-in}
-table.trace button.thumb{padding:0;border:0;background:none}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle;background:var(--skip)}
-.dot.pass{background:var(--pass)} .dot.fail{background:var(--fail)} .dot.warn{background:var(--warn)}
-.rvcase{margin-top:16px}
-.rvhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.rvbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
-.rvb{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:6px;padding:4px 14px;cursor:pointer;font-size:13px}
-.rvb.ok:hover{border-color:var(--pass)} .rvb.ng:hover{border-color:var(--fail)} .rvb.reset{color:var(--muted)}
-.rvpanel{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
-.rvrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}
-.rvrow label{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:13px}
-.rvrow input[type=text]{grid-column:2;border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:var(--card);color:var(--text)}
-.rvrow input[type=text]:disabled{opacity:.45}
-.rvrow input.need{border-color:var(--fail)}
-.rvact{display:flex;gap:6px;align-items:center;margin-top:10px} .rverr{color:var(--fail);font-size:13px}
-.rvmeta{margin-top:8px;font-size:13px} .rvmeta ul{margin:4px 0 0;padding-left:18px}
-.step{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:14px 0;overflow:hidden}
-.stephead{display:flex;gap:12px;align-items:center;padding:12px 16px;background:var(--soft);border-bottom:1px solid var(--line)}
-.stephead .num{flex:0 0 auto;width:26px;height:26px;border-radius:50%;background:var(--text);color:var(--card);display:grid;place-items:center;font-weight:700;font-size:13px}
-.stephead .lab{font-size:12px;color:var(--muted)} .stephead .act{font-size:15px;font-weight:600}
-.cp{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,1.55fr);gap:20px;padding:16px;border-top:1px solid var(--line);scroll-margin-top:70px}
-.cp:first-of-type{border-top:0} .cp.flash{background:var(--hl)}
-.cphead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:2px}
-.cpid{font:700 15px Consolas,monospace}
-.expect{font-size:15px;font-weight:600;margin:4px 0 10px}
-dl.ra{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13.5px}
+/* 用例：原文 */
+.olist{list-style:none;margin:0;padding:0}
+.olist li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:8px;padding:5px 0;border-bottom:1px dashed var(--line2);align-items:baseline}
+.olist li:last-child{border-bottom:0}
+.olist .n{font:700 12px Consolas,monospace;color:var(--muted);text-align:right}
+.olist .cov{font-size:12px;white-space:nowrap} .olist .cov a{margin-left:6px}
+.olist .cov.none{color:var(--fail)}
+.rawpre{margin:0;white-space:pre-wrap;font:inherit;color:var(--text)}
+.prelist{margin:6px 0 0;padding:0;list-style:none} .prelist li{padding:5px 0;border-bottom:1px dashed var(--line2)} .prelist li:last-child{border-bottom:0}
+.prelist code{background:var(--code);border:1px solid var(--line2);border-radius:4px;padding:0 5px}
+/* 用例：文字 | 代码 | 截图 */
+.chain{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);margin-top:10px}
+.chainhead{position:sticky;top:52px;z-index:5;display:grid;grid-template-columns:var(--cols);background:var(--soft);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.chainhead div{padding:8px 16px;font-size:12px;font-weight:600;color:var(--muted)} .chainhead div b{color:var(--text);margin-right:6px}
+.chain{--cols:minmax(220px,.85fr) minmax(320px,1.3fr) minmax(0,1.5fr)}
+.steprow,.cprow{display:grid;grid-template-columns:var(--cols);border-top:1px solid var(--line2)}
+.steprow{background:#fafbfc;border-top:1px solid var(--line)} .chainhead+.steprow{border-top:0}
+.steprow .c-code{grid-column:2/4}
+.c{padding:14px 16px;min-width:0} .c+.c{border-left:1px solid var(--line2)}
+.lbl{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:4px}
+.num{flex:0 0 auto;width:22px;height:22px;border-radius:50%;background:var(--text);color:#fff;display:inline-grid;place-items:center;font-weight:700;font-size:12px}
+.act{font-size:15px;font-weight:600}
+.from{margin-top:8px;font-size:12.5px;color:var(--muted);border-left:3px solid var(--line);padding-left:8px}
+.from div{margin:1px 0} .from .t{font:600 11.5px Consolas,monospace;color:var(--muted);margin-right:6px}
+.cpid{font:700 14px Consolas,monospace;color:var(--text)}
+.expect{font-size:15px;font-weight:600;line-height:1.5}
+.runline{margin-top:8px}
+pre.code{margin:0;background:var(--code);border:1px solid var(--line2);border-radius:6px;padding:8px 0;overflow-x:auto;font:12.5px/1.6 Consolas,"Courier New",monospace;tab-size:4}
+pre.code div{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 12px 0 0;display:grid;grid-template-columns:36px minmax(0,1fr)}
+pre.code .ln{color:#9aa1ab;text-align:right;padding-right:10px;user-select:none}
+.nocode{font-size:13px;color:var(--muted);background:var(--code);border:1px dashed var(--line);border-radius:6px;padding:8px 12px}
+dl.ra{margin:10px 0 0;display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}
 dl.ra dt{color:var(--muted)} dl.ra dd{margin:0;word-break:break-all} dl.ra dd.bad{color:var(--fail);font-weight:600}
-.cpreview{margin-top:12px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.cpreview .reason{flex-basis:100%;color:var(--text)}
-details.trace{margin-top:10px;font-size:12px;color:var(--muted)} details.trace summary{cursor:pointer}
+details.trace{margin-top:8px;font-size:12px;color:var(--muted)} details.trace summary{cursor:pointer;width:max-content}
 details.trace dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 0} details.trace dd{margin:0;word-break:break-all}
 code{font:12px Consolas,monospace}
 .shot{margin:0} .shot button{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:zoom-in;background:var(--soft)}
-.shot img{display:block;width:100%;height:auto}
-.noshot{display:grid;place-items:center;min-height:160px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);text-align:center;padding:16px;font-size:13px}
-details.code{margin-top:26px} details.code summary{cursor:pointer;font-weight:600}
-.src{margin:10px 0 0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 0;overflow-x:auto;font:12.5px/1.6 Consolas,monospace}
-.src div{white-space:pre;padding-right:14px} .src .ln{display:inline-block;width:48px;text-align:right;color:var(--muted);padding-right:12px;user-select:none}
-.src div.mark{background:var(--hl)} .src i{font-style:normal;color:var(--accent);margin-left:12px}
-.bottomnav{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:30px}
-.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:60;background:var(--text);color:var(--card);
+.shot img{display:block;width:100%;height:auto;min-height:60px}
+.noshot{display:grid;place-items:center;min-height:140px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);text-align:center;padding:16px;font-size:13px}
+.cpreview{margin-top:10px;font-size:13px;display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
+.flagbox{display:inline-flex;gap:5px;align-items:center;cursor:pointer;color:var(--muted)}
+.flagbox:has(input:checked){color:var(--fail);font-weight:600}
+input.why{flex:1 1 100%;border:1px solid var(--fail);border-radius:6px;padding:5px 9px;background:#fff}
+input.need{border-color:var(--fail);background:#fff8f8}
+details.code{margin-top:22px} details.code summary{cursor:pointer;font-weight:600}
+details.code pre.code{margin-top:8px;background:var(--card);border-color:var(--line)}
+details.code pre.code div.mark{background:var(--hl)} details.code pre.code i{font-style:normal;color:var(--accent);margin-left:12px}
+/* 用例：人工审核（放在最后） */
+.rvcase{margin-top:28px;border:2px solid var(--line)}
+.rvcase.is-pass{border-color:#9fd8b3} .rvcase.is-fail{border-color:#f0aaaa}
+.rvhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap} .rvhead b{font-size:16px}
+.rvbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.rvb{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 20px;cursor:pointer;font-size:14px;font-weight:600}
+.rvb.ok:hover,.rvb.ok[aria-pressed=true]{border-color:var(--pass);color:var(--pass);background:var(--pass-bg)}
+.rvb.ng:hover,.rvb.ng[aria-pressed=true]{border-color:var(--fail);color:var(--fail);background:var(--fail-bg)}
+.rvpanel{margin-top:12px;border-top:1px solid var(--line2);padding-top:8px}
+.rvrow{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:7px 0;border-bottom:1px dashed var(--line2)}
+.rvrow label{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:13px}
+.rvrow input[type=text]{border:1px solid var(--line);border-radius:6px;padding:5px 9px;margin-left:22px}
+.rvhint{color:var(--warn);font-size:13px;margin-top:8px}
+.rvnext{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;border-top:1px solid var(--line2);padding-top:12px}
+.bottomnav{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:28px}
+/* 浮层 */
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:80;background:#1d2129;color:#fff;
 padding:10px 16px;border-radius:8px;font-size:13px;max-width:min(640px,calc(100% - 32px));box-shadow:0 4px 16px rgba(0,0,0,.25)}
-.toast[hidden]{display:none}
-.lb{position:fixed;inset:0;z-index:50;background:rgba(12,14,18,.9);display:grid;grid-template-rows:auto minmax(0,1fr);padding:12px}
-.lb[hidden]{display:none}
+.modal{position:fixed;inset:0;z-index:70;background:rgba(15,20,30,.45);display:grid;place-items:center;padding:16px}
+.dlg{background:var(--card);border-radius:12px;padding:20px 22px;width:min(560px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.dlg h2{margin:0 0 4px}
+.dlg .tiles{margin:12px 0}
+.dlg label{display:flex;gap:10px;align-items:center;margin:16px 0 4px;font-weight:600}
+.dlg input{flex:1;border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-weight:400}
+.dlg .rvact{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap} .rverr{color:var(--fail);font-size:13px}
+.lb{position:fixed;inset:0;z-index:50;background:rgba(12,14,18,.92);display:grid;grid-template-rows:auto minmax(0,1fr);padding:12px}
 .lb .bar{display:flex;justify-content:space-between;align-items:center;color:#fff;gap:8px;padding:0 4px 10px;flex-wrap:wrap}
 .lb .bar .btn{background:#2a2f38;border-color:#3a404b;color:#fff}
 .lb .keys{font-size:12px;color:#b6bcc6}
-.lb .body{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;min-height:0}
+.lb .body{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;min-height:0}
 .lb .pic{min-height:0;display:grid;place-items:center} .lb .pic img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;background:#fff}
-.lb aside{background:var(--card);color:var(--text);border-radius:10px;padding:14px 16px;overflow:auto}
-@media (max-width:900px){.grid2{grid-template-columns:1fr}.cp{grid-template-columns:1fr}
+.lb aside{background:var(--card);border-radius:10px;padding:14px 16px;overflow:auto}
+@media (max-width:980px){.grid2{grid-template-columns:1fr}
+.chainhead{display:none}.steprow,.cprow{grid-template-columns:1fr}.steprow .c-code{grid-column:auto}.c+.c{border-left:0;border-top:1px dashed var(--line2)}
 .lb .body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.lb aside{max-height:45vh}}
 """
 
@@ -152,30 +185,65 @@ LIGHTBOX = ('<div class="lb" id="lb" hidden><div class="bar"><span class="pos"><
             '<div class="body"><div class="pic"></div><aside></aside></div></div>'
             '<div class="toast" id="toast" hidden></div>')
 
+FINISH = ('<div class="modal" id="finish" hidden><div class="dlg" role="dialog" aria-labelledby="finishTitle">'
+          '<h2 id="finishTitle">完成审核</h2><div class="sum"></div>'
+          '<label>审核人 <input id="signer" placeholder="姓名" autocomplete="name"></label>'
+          '<div class="muted">会下载一个新的审阅包，全部审核结论和你的签名都写在里面；原来的文件不变。把新文件发出去即可。</div>'
+          '<div class="rvact"><button class="btn primary" id="doFinish">签名并保存</button>'
+          '<button class="btn" id="cancelFinish">取消</button><span class="rverr"></span></div></div></div>')
+
 JS = r"""
+const PRISTINE = document.documentElement.outerHTML;   // 脚本改动页面之前留一份原样；保存时只替换审核数据
 const RUN = JSON.parse(document.getElementById('ek-run').textContent);
-const PRISTINE = document.documentElement.outerHTML;   // 在脚本改动页面之前留一份原样，保存时只替换审核数据
+const SAVED = JSON.parse(document.getElementById('ek-reviews').textContent);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const K = (c, cp, sha) => `${c}|${cp}|${sha}`;
 const CASES = Object.fromEntries(RUN.cases.map(c => [c.id, c]));
-const DRAFT = 'ek-draft:' + RUN.doc_id;
-const store = new Map();
-JSON.parse(document.getElementById('ek-reviews').textContent).reviews.forEach(r => store.set(K(r.case, r.cp, r.sha256), r));
-let dirty = false, lastCase = null;
+const ORDER = RUN.cases.map(c => c.id);
+const DRAFT = `ek-draft:${RUN.doc_id}:${SAVED.signed || 'new'}`;
+const store = new Map();     // 审核记录：用例 + 监测点 + 截图 sha256 → 结论
+const ui = {choice: {}, flag: {}, reason: {}};   // 正在审的状态：每条用例的选择、勾了哪些监测点、写的原因
+SAVED.reviews.forEach(r => store.set(K(r.case, r.cp, r.sha256), r));
+let canKeep = true, unsent = false, lastCase = null, restored = false;
 
 function toast(msg) {
   const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 6000);
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 5000);
 }
-try {   // 上次没保存就关掉了：恢复草稿
+const pad = x => String(x).padStart(2, '0');
+function now() { const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+const fk = (cid, cp) => `${cid}|${cp}`;
+
+// ---- 草稿：存在本机浏览器里，审到一半关掉不丢 ----
+try {
+  localStorage.setItem('ek-probe', '1'); localStorage.removeItem('ek-probe');
   const d = JSON.parse(localStorage.getItem(DRAFT) || 'null');
   if (d && Array.isArray(d.reviews)) {
-    store.clear(); d.reviews.forEach(r => store.set(K(r.case, r.cp, r.sha256), r)); dirty = true;
-    setTimeout(() => toast('已恢复上次没保存的审核草稿。审完记得点「保存审核结果」。'), 300);
+    store.clear(); d.reviews.forEach(r => store.set(K(r.case, r.cp, r.sha256), r));
+    Object.assign(ui, d.ui || {}); unsent = !!d.unsent; restored = true;
   }
-} catch (e) {}
+} catch (e) { canKeep = false; }
+function keep() {
+  if (!canKeep) return;
+  try { localStorage.setItem(DRAFT, JSON.stringify({reviews: [...store.values()], ui, unsent})); } catch (e) { canKeep = false; }
+}
+window.addEventListener('beforeunload', e => { if (!canKeep && unsent) { e.preventDefault(); e.returnValue = ''; } });
+
+// 已有的结论（文件里带的、草稿里的）→ 页面上的选择
+function derive(cid) {
+  const c = CASES[cid], recs = c.points.map(p => store.get(K(cid, p.cp, p.sha)));
+  if (!c.points.length || recs.some(r => !r)) return;
+  if (recs.some(r => r.verdict === '不通过')) {
+    ui.choice[cid] = 'fail';
+    c.points.forEach((p, i) => { if (recs[i].verdict === '不通过') { ui.flag[fk(cid, p.cp)] = true; ui.reason[fk(cid, p.cp)] = recs[i].reason; } });
+  } else ui.choice[cid] = 'pass';
+}
+ORDER.forEach(cid => { if (!ui.choice[cid]) derive(cid); });
 
 // ---- 审核状态 ----
+const flagged = cid => CASES[cid].points.filter(p => ui.flag[fk(cid, p.cp)]);
+const failReady = cid => { const f = flagged(cid); return f.length > 0 && f.every(p => (ui.reason[fk(cid, p.cp)] || '').trim()); };
 function pointRec(cid, p) {
   const r = store.get(K(cid, p.cp, p.sha));
   if (r) return r;
@@ -184,120 +252,191 @@ function pointRec(cid, p) {
 }
 function caseState(c) {
   if (!c.points.length) return {label: '无截图可审', k: 'skip', note: '一个监测点都没跑到'};
-  const recs = c.points.map(p => pointRec(c.id, p)), vs = recs.map(r => r && r.verdict);
+  if (ui.choice[c.id] === 'fail' && !failReady(c.id))
+    return {label: '不通过 · 待写原因', k: 'warn', note: flagged(c.id).length ? '勾选的监测点要写原因' : '勾出有问题的监测点并写原因'};
+  const vs = c.points.map(p => (pointRec(c.id, p) || {}).verdict);
   const fail = vs.filter(v => v === '不通过').length, pass = vs.filter(v => v === '通过').length;
   const stale = vs.filter(v => v === '需重审').length, n = c.points.length;
   const unrun = c.unrun ? `另有 ${c.unrun} 个监测点未执行` : '';
-  if (fail) return {label: '审核不通过', k: 'fail', note: `${fail} 个监测点有问题`};
+  if (fail) return {label: '审核不通过', k: 'fail', note: ''};
   if (pass === n) return {label: '审核通过', k: 'pass', note: unrun};
   if (stale) return {label: '需重审', k: 'warn', note: `${stale} 个监测点的截图变了`};
-  if (pass) return {label: `审核中 ${pass}/${n}`, k: 'warn', note: unrun};
   return {label: '未审核', k: 'skip', note: unrun};
 }
+const done = s => s.k === 'pass' || s.k === 'fail';
 const chip = s => `<span class="chip ${s.k}">${esc(s.label)}</span>`;
-const vchip = r => !r ? '<span class="chip skip">未审核</span>' : r.verdict === '通过' ? '<span class="chip pass">审核通过</span>'
+const vchip = r => !r ? '<span class="chip skip">未审核</span>' : r.verdict === '通过' ? '<span class="chip pass">通过</span>'
   : r.verdict === '不通过' ? '<span class="chip fail">有问题</span>' : '<span class="chip warn">需重审</span>';
-
-// ---- 审核动作 ----
-function who() { try { return localStorage.getItem('ek-reviewer') || ''; } catch (e) { return ''; } }
-function ensureWho() {
-  let n = who();
-  if (!n) { n = (prompt('审核人姓名（会写进审核记录）') || '').trim(); if (!n) return null;
-    try { localStorage.setItem('ek-reviewer', n); } catch (e) {} }
-  return n;
-}
-const now = () => new Date().toLocaleString('zh-CN', {hour12: false});
-function put(cid, p, verdict, reason, name, time) {
-  store.set(K(cid, p.cp, p.sha), {case: cid, cp: p.cp, sha256: p.sha, verdict, reason: reason || '', reviewer: name, time});
-}
-function changed() {
-  dirty = true;
-  try { localStorage.setItem(DRAFT, JSON.stringify({reviews: [...store.values()]})); } catch (e) {}
-  render();
-}
-function passCase(cid) {
-  const c = CASES[cid], name = ensureWho(); if (!name) return;
-  if (c.points.some(p => (store.get(K(cid, p.cp, p.sha)) || {}).verdict === '不通过') &&
-      !confirm('这条用例有标记为「有问题」的监测点，确定改成整条通过？')) return;
-  const t = now(); c.points.forEach(p => put(cid, p, '通过', '', name, t)); changed();
-  toast(`${cid} 已标记为审核通过`);
-}
-function failCase(cid, issues) {
-  const c = CASES[cid], name = ensureWho(); if (!name) return false;
-  const t = now(); c.points.forEach(p => issues[p.cp] ? put(cid, p, '不通过', issues[p.cp], name, t) : put(cid, p, '通过', '', name, t));
-  changed(); return true;
-}
-function resetCase(cid) { CASES[cid].points.forEach(p => store.delete(K(cid, p.cp, p.sha))); changed(); }
-
-function openPanel(cid, focusCp) {
-  const box = document.querySelector(`.rvcase[data-case="${cid}"]`), panel = box.querySelector('.rvpanel');
-  panel.hidden = false;
-  panel.querySelectorAll('.rvrow').forEach(row => {
-    const p = CASES[cid].points.find(x => x.cp === row.dataset.cp), r = store.get(K(cid, p.cp, p.sha));
-    const cb = row.querySelector('input[type=checkbox]'), tx = row.querySelector('input[type=text]');
-    cb.checked = (r && r.verdict === '不通过') || row.dataset.cp === focusCp;
-    tx.value = r && r.verdict === '不通过' ? r.reason : (cb.checked ? tx.value : '');
-    tx.disabled = !cb.checked; tx.classList.remove('need');
+function counts() {
+  const n = {pass: 0, fail: 0, todo: 0, none: 0, pending: []};
+  RUN.cases.forEach(c => {
+    const s = caseState(c);
+    if (!c.points.length) n.none++; else if (s.k === 'pass') n.pass++; else if (s.k === 'fail') n.fail++; else n.todo++;
+    if (ui.choice[c.id] === 'fail' && !failReady(c.id)) n.pending.push(c.id);
   });
-  panel.querySelector('.rverr').textContent = '';
-  box.scrollIntoView({block: 'start'});
-  const target = focusCp ? panel.querySelector(`.rvrow[data-cp="${focusCp}"] input[type=text]`) : null;
-  if (target) target.focus();
+  n.total = n.pass + n.fail + n.todo; return n;
+}
+function nextTodo(after) {   // 从 after 往后找下一条还没审的，找到底再从头找
+  const i0 = after ? ORDER.indexOf(after) : -1;
+  for (let k = 1; k <= ORDER.length; k++) {
+    const c = CASES[ORDER[(i0 + k) % ORDER.length]];
+    if (c.id !== after && c.points.length && !done(caseState(c))) return c.id;
+  }
+  return null;
+}
+
+// ---- 审核动作：只记结论和原因，改了立刻记下（不用逐条保存）；审核人最后签一次 ----
+function put(cid, p, verdict, reason, t) {
+  store.set(K(cid, p.cp, p.sha), {case: cid, cp: p.cp, sha256: p.sha, verdict, reason: reason || '', time: t});
+}
+function commit(cid) {   // 按页面上的选择重写这条用例的记录
+  const c = CASES[cid], t = now(), ch = ui.choice[cid];
+  c.points.forEach(p => store.delete(K(cid, p.cp, p.sha)));
+  if (ch === 'pass') c.points.forEach(p => put(cid, p, '通过', '', t));
+  else if (ch === 'fail' && failReady(cid))
+    c.points.forEach(p => ui.flag[fk(cid, p.cp)] ? put(cid, p, '不通过', ui.reason[fk(cid, p.cp)].trim(), t) : put(cid, p, '通过', '', t));
+  unsent = true; keep(); render();
+}
+function clearMarks(cid) { CASES[cid].points.forEach(p => { delete ui.flag[fk(cid, p.cp)]; delete ui.reason[fk(cid, p.cp)]; }); }
+function choosePass(cid) {
+  if (flagged(cid).some(p => (ui.reason[fk(cid, p.cp)] || '').trim()) &&
+      !confirm('这条用例有标记为「有问题」的监测点，确定改成通过？')) return;
+  ui.choice[cid] = 'pass'; clearMarks(cid); commit(cid); toast(`${cid} 通过`);
+}
+function chooseFail(cid) {
+  ui.choice[cid] = 'fail'; commit(cid);
+  const first = document.querySelector(`#rv-${CSS.escape(cid)} .rvrow input[data-role=flag]`);
+  if (first && !flagged(cid).length) first.focus();
+}
+function resetCase(cid) { delete ui.choice[cid]; clearMarks(cid); commit(cid); }
+function setFlag(cid, cp, on) {
+  const k = fk(cid, cp);
+  if (on) { ui.flag[k] = true; ui.choice[cid] = 'fail'; } else { delete ui.flag[k]; delete ui.reason[k]; }
+  commit(cid);
 }
 
 // ---- 渲染 ----
+const EL = {};   // 每条用例要更新的元素，只查一次
+RUN.cases.forEach(c => {
+  const view = document.querySelector(`.view[data-view="${CSS.escape(c.id)}"]`);
+  EL[c.id] = {row: document.querySelector(`tr[data-id="${CSS.escape(c.id)}"]`), view, box: view.querySelector('.rvcase'),
+    states: view.querySelectorAll('.casestate'), next: view.querySelector('.nexttodo'),
+    sts: Object.fromEntries([...view.querySelectorAll('.cpreview')].map(e => [e.dataset.cp, e.querySelector('.st')])),
+    ctl: [...view.querySelectorAll('[data-role]')]};
+});
+function sync(cid) {   // 两处输入（截图旁、底部审核区）显示同一份状态
+  const el = EL[cid], ch = ui.choice[cid];
+  el.ctl.forEach(x => {
+    const k = x.dataset.k;
+    if (x.dataset.role === 'flag') x.checked = !!ui.flag[k];
+    else {
+      if (x !== document.activeElement) x.value = ui.reason[k] || '';
+      if (x.classList.contains('why')) x.hidden = !ui.flag[k]; else x.disabled = !ui.flag[k];
+      x.classList.toggle('need', !!ui.flag[k] && !(ui.reason[k] || '').trim());
+    }
+  });
+  if (!el.box || !el.box.querySelector('.rvbtns')) return;
+  el.box.querySelector('.rvb.ok').setAttribute('aria-pressed', ch === 'pass');
+  el.box.querySelector('.rvb.ng').setAttribute('aria-pressed', ch === 'fail');
+  el.box.querySelector('.reset').hidden = !ch && !CASES[cid].points.some(p => store.has(K(cid, p.cp, p.sha)));
+  el.box.querySelector('.rvpanel').hidden = ch !== 'fail';
+  const s = caseState(CASES[cid]);
+  el.box.classList.toggle('is-pass', s.k === 'pass'); el.box.classList.toggle('is-fail', s.k === 'fail');
+  el.box.querySelector('.rvhint').textContent = ch === 'fail' && !failReady(cid) ? s.note + '。' : '';
+}
 function render() {
-  const n = {pass: 0, fail: 0, todo: 0};
+  const n = counts();
   RUN.cases.forEach(c => {
-    const s = caseState(c);
-    n[s.k === 'pass' ? 'pass' : s.k === 'fail' ? 'fail' : 'todo']++;
+    const s = caseState(c), el = EL[c.id];
     const issues = c.points.map(p => [p, pointRec(c.id, p)]).filter(([, r]) => r && r.verdict === '不通过');
-    const row = document.querySelector(`tr[data-id="${c.id}"]`);
-    row.dataset.rv = s.k;
-    row.querySelector('.rv').innerHTML = chip(s) + (issues.length
-      ? `<div class="sub">${issues.map(([p, r]) => `${esc(p.cp)}：${esc(r.reason)}`).join('；')}</div>`
+    el.row.dataset.rv = s.k;
+    el.row.querySelector('.rv').innerHTML = chip(s) + (issues.length
+      ? `<div class="sub bad">${issues.map(([p, r]) => `${esc(p.cp)}：${esc(r.reason)}`).join('；')}</div>`
       : s.note ? `<div class="sub">${esc(s.note)}</div>` : '');
-    const view = document.querySelector(`.view[data-view="${c.id}"]`);
-    view.querySelectorAll('.casestate').forEach(e => e.innerHTML = chip(s) + (s.note ? ` <span class="muted">${esc(s.note)}</span>` : ''));
-    const recs = c.points.map(p => store.get(K(c.id, p.cp, p.sha))).filter(Boolean);
-    view.querySelector('.rvb.reset').hidden = !recs.length;
-    const last = recs.sort((a, b) => String(b.time).localeCompare(String(a.time)))[0];
-    view.querySelector('.rvmeta').innerHTML = (last ? `${esc(last.reviewer)} · ${esc(last.time)}` : '') +
-      (issues.length ? `<ul>${issues.map(([p, r]) => `<li><a href="#${esc(c.id)}/${esc(p.cp)}"><code>${esc(p.cp)}</code></a> ${esc(c.expects[p.cp])} —— ${esc(r.reason)}</li>`).join('')}</ul>` : '');
-    c.points.forEach(p => {
-      const r = pointRec(c.id, p), el = view.querySelector(`.cpreview[data-cp="${p.cp}"]`);
-      if (!el) return;
-      el.querySelector('.st').innerHTML = vchip(r);
-      el.querySelector('.reason').textContent = r && r.verdict === '不通过' ? `原因：${r.reason}`
-        : r && r.verdict === '需重审' ? `原审核「${r.old.verdict}」（${r.old.reviewer} · ${r.old.time}）针对的是旧截图` : '';
-    });
+    el.states.forEach(e => e.innerHTML = chip(s) + (s.note ? ` <span class="muted">${esc(s.note)}</span>` : ''));
+    for (const [cp, st] of Object.entries(el.sts)) st.innerHTML = vchip(pointRec(c.id, c.points.find(x => x.cp === cp)));
+    if (el.next) {
+      const nx = nextTodo(c.id);
+      el.next.href = nx ? `#${nx}` : '#home';
+      el.next.textContent = nx ? `下一条未审：${nx} →` : '都审完了，回总览签名保存 →';
+      el.next.classList.toggle('primary', done(s));
+    }
+    sync(c.id);
   });
   document.getElementById('t-rv-pass').textContent = n.pass;
   document.getElementById('t-rv-fail').textContent = n.fail;
   document.getElementById('t-rv-todo').textContent = n.todo;
-  document.querySelectorAll('.whoname').forEach(e => e.textContent = who() || '未设置');
-  document.querySelectorAll('.savebtn').forEach(b => {
-    b.textContent = dirty ? '保存审核结果（有未保存的修改）' : '保存审核结果'; b.classList.toggle('primary', dirty); });
+  const reviewed = n.pass + n.fail;
+  document.querySelectorAll('.pdone').forEach(e => e.textContent = reviewed);
+  document.querySelectorAll('.ptotal').forEach(e => e.textContent = n.total);
+  document.querySelector('.pbar i').style.width = n.total ? `${reviewed / n.total * 100}%` : '0';
+  const nx = nextTodo(null), go = document.getElementById('goTodo');
+  go.hidden = !nx; go.href = nx ? `#${nx}` : '#home';
+  go.textContent = reviewed ? `接着审：${nx} →` : `开始审核：${nx} →`;
+  document.querySelector('.ptext').textContent = !n.total ? '没有可审的截图'
+    : nx ? `已审 ${reviewed} / ${n.total} 条` : `${n.total} 条都审完了`;
+  const fin = document.getElementById('finishBtn');
+  fin.classList.toggle('primary', reviewed > 0 && unsent);
+  fin.textContent = unsent && reviewed ? '完成审核（签名并保存）' : '完成审核';
+  document.getElementById('nokeep').hidden = canKeep;
   applyFilter();
 }
 
-// ---- 保存：下载一个新文件，审核写在文件里 ----
-function save() {
-  const name = ensureWho(); if (!name) return;
-  const payload = JSON.stringify({reviews: [...store.values()]}).replace(/</g, '\\u003c');
-  const html = '<!doctype html>\n' + PRISTINE.replace(
-    /(<script type="application\/json" id="ek-reviews">)[\s\S]*?(<\/script>)/, (m, a, b) => a + payload + b);
-  const d = new Date(), pad = x => String(x).padStart(2, '0');
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([html], {type: 'text/html'}));
-  a.download = `${RUN.stem}-审核-${name}-${stamp}.html`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  dirty = false; try { localStorage.removeItem(DRAFT); } catch (e) {}
-  render(); toast(`已下载「${a.download}」，审核结果就在这个文件里，把它发回即可。`);
+// ---- 图片：每张只嵌一份，进到哪条用例才放进页面，离开就拿掉 ----
+function imgData(key) {
+  const s = document.getElementById('img:' + key);
+  return s ? 'data:image/png;base64,' + s.textContent.trim() : '';
 }
-window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+function showImages(view) {
+  document.querySelectorAll('.view img[data-img]').forEach(img => {
+    const on = img.closest('.view') === view;
+    if (on && !img.getAttribute('src')) img.src = imgData(img.dataset.img);
+    else if (!on && img.getAttribute('src')) img.removeAttribute('src');
+  });
+}
+
+// ---- 完成审核：签一次名，下载新的审阅包（审核结论和签名写在文件里；原文件不变） ----
+const fin = document.getElementById('finish'), signer = document.getElementById('signer');
+function openFinish() {
+  const n = counts();
+  fin.querySelector('.sum').innerHTML =
+    `<div class="muted">${esc(RUN.title)}　共 ${n.total} 条</div><div class="tiles">` +
+    `<div class="tile pass"><b>${n.pass}</b><span>通过</span></div><div class="tile fail"><b>${n.fail}</b><span>不通过</span></div>` +
+    `<div class="tile warn"><b>${n.todo}</b><span>还没审</span></div></div>` +
+    (n.pending.length ? `<div class="callout fail">选了「不通过」但还没写原因：${n.pending.map(id =>
+      `<a href="#rv-${esc(id)}" data-go="${esc(id)}">${esc(id)}</a>`).join('、')}。写完才能保存。</div>`
+      : n.todo ? `<div class="callout warn">还有 ${n.todo} 条没审。也可以先保存发出去，之后接着审、再保存一份（同一个监测点以最新的结论为准）。</div>`
+      : '<div class="callout ok">全部审完了。</div>');
+  fin.querySelectorAll('[data-go]').forEach(a => a.onclick = e => {
+    e.preventDefault(); fin.hidden = true; location.hash = a.dataset.go;
+    setTimeout(() => document.getElementById(`rv-${a.dataset.go}`).scrollIntoView({block: 'center'}), 50); });
+  fin.querySelector('.rverr').textContent = '';
+  document.getElementById('doFinish').disabled = n.pending.length > 0;
+  if (!signer.value) { try { signer.value = localStorage.getItem('ek-reviewer') || ''; } catch (e) {} }
+  fin.hidden = false; signer.focus();
+}
+function download(text, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type: 'text/html'})); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+function doFinish() {
+  const name = signer.value.trim();
+  if (counts().pending.length) return;
+  if (!name) { fin.querySelector('.rverr').textContent = '请填审核人姓名。'; signer.focus(); return; }
+  try { localStorage.setItem('ek-reviewer', name); } catch (e) {}
+  const signed = now();
+  const reviews = RUN.cases.flatMap(c => c.points.map(p => store.get(K(c.id, p.cp, p.sha))).filter(Boolean)
+    .map(r => ({...r, reviewer: r.reviewer || name})));   // 新下的结论记在签名人名下；沿用的保留原审核人
+  const payload = JSON.stringify({reviewer: name, signed, reviews}).replace(/</g, '\\u003c');
+  const text = '<!doctype html>\n' + PRISTINE.replace(
+    /(<script type="application\/json" id="ek-reviews">)[\s\S]*?(<\/script>)/, (m, a, b) => a + payload + b);
+  const file = `${RUN.stem}-已审-${name.replace(/[\\/:*?"<>|\s]+/g, '_')}-${signed.replace(/\D/g, '').slice(0, 12)}.html`;
+  download(text, file);
+  unsent = false; keep(); fin.hidden = true; render();
+  toast(`已下载「${file}」，审核结论和签名都在这个文件里，把它发出去即可。`);
+}
 
 // ---- 总览筛选 ----
 let mode = 'all', q = '';
@@ -315,16 +454,20 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.f; document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); applyFilter();
 });
 document.getElementById('q').oninput = e => { q = e.target.value.trim().toLowerCase(); applyFilter(); };
+document.querySelectorAll('.overview tbody tr').forEach(tr => tr.onclick = e => {
+  if (!(e.target instanceof Element && e.target.closest('a'))) location.hash = tr.dataset.id; });
 
-// ---- 路由：#home、#TC-001、#TC-001/2.1 ----
+// ---- 路由：#home、#TC-001、#TC-001/2.1（监测点）、#TC-001/s2（步骤） ----
 function route() {
   const [view, cp] = decodeURIComponent(location.hash.slice(1) || 'home').split('/');
-  const target = document.querySelector(`.view[data-view="${CSS.escape(view)}"]`) ? view : 'home';
-  document.querySelectorAll('.view').forEach(v => v.hidden = v.dataset.view !== target);
+  const target = CASES[view] ? view : 'home';
+  let shown = null;
+  document.querySelectorAll('.view').forEach(v => { v.hidden = v.dataset.view !== target; if (!v.hidden) shown = v; });
+  showImages(shown);
   document.title = target === 'home' ? RUN.title : `${target} ${CASES[target].title} · ${RUN.title}`;
   if (target === 'home') {
-    const row = lastCase && document.querySelector(`tr[data-id="${lastCase}"]`);
-    if (row) { row.scrollIntoView({block: 'center'}); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); }
+    const row = lastCase && EL[lastCase].row;
+    if (row && !row.hidden) { row.scrollIntoView({block: 'center'}); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); }
     else window.scrollTo(0, 0);
   } else {
     lastCase = target;
@@ -341,14 +484,13 @@ let lbCase = null, lbShots = [], cur = 0;
 function showShot(cid, i) {
   lbCase = cid; lbShots = CASES[cid].shots; if (!lbShots.length) return;
   cur = (i + lbShots.length) % lbShots.length;
-  const s = lbShots[cur], img = document.querySelector(`.view[data-view="${cid}"] img[data-cp="${s.cp}"]`);
-  const p = CASES[cid].points.find(x => x.cp === s.cp), r = pointRec(cid, p);
-  lb.querySelector('.pic').innerHTML = `<img src="${img.src}" alt="监测点 ${esc(s.cp)} 截图">`;
+  const s = lbShots[cur], p = CASES[cid].points.find(x => x.cp === s.cp), r = pointRec(cid, p);
+  lb.querySelector('.pic').innerHTML = `<img src="${imgData(cid + '/' + s.cp)}" alt="监测点 ${esc(s.cp)} 截图">`;
   lb.querySelector('.pos').textContent = `${cid}　监测点 ${s.cp}　·　${cur + 1} / ${lbShots.length}`;
   lb.querySelector('aside').innerHTML =
-    `<div class="cphead"><span class="cpid">${esc(s.cp)}</span><span class="pair"><span class="lab">运行</span>` +
-    `<span class="chip ${s.kind}">${esc(s.status)}</span></span><span class="pair"><span class="lab">审核</span>${vchip(r)}</span></div>` +
-    `<h3>第 ${s.step} 步 · 操作</h3><div>${esc(s.action)}</div><h3>预期</h3><div class="expect">${esc(s.expect)}</div>` +
+    `<div class="lbl"><span class="cpid">${esc(s.cp)}</span><span class="chip ${s.kind}">运行${esc(s.status)}</span>${vchip(r)}</div>` +
+    `<h3>步骤 ${s.step} · 操作</h3><div>${esc(s.action)}</div><h3>预期</h3><div class="expect">${esc(s.expect)}</div>` +
+    (s.code ? `<h3>检查代码</h3><pre class="code">${s.code.map(([n, t]) => `<div><span class="ln">${n}</span><span>${esc(t)}</span></div>`).join('')}</pre>` : '') +
     `<dl class="ra"><dt>判定</dt><dd>${esc(s.rule)}</dd><dt>实际</dt><dd class="${s.kind === 'fail' ? 'bad' : ''}">${esc(s.actual)}</dd></dl>` +
     (r && r.verdict === '不通过' ? `<p class="muted">审核意见：${esc(r.reason)}</p>` : '');
   lb.hidden = false;
@@ -359,43 +501,43 @@ lb.querySelector('[data-lb=next]').onclick = () => showShot(lbCase, cur + 1);
 lb.querySelector('[data-lb=close]').onclick = hideShot;
 lb.addEventListener('click', e => { if (e.target === lb || e.target.classList.contains('pic')) hideShot(); });
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !fin.hidden) { fin.hidden = true; return; }
   if ((e.target instanceof Element && e.target.closest('input,textarea')) || e.ctrlKey || e.metaKey || e.altKey || lb.hidden) return;
   if (e.key === 'ArrowLeft') showShot(lbCase, cur - 1);
   else if (e.key === 'ArrowRight') showShot(lbCase, cur + 1);
   else if (e.key === 'Escape') hideShot();
-  else if (e.key === 'n' || e.key === 'N') { const cp = lbShots[cur].cp; hideShot(); openPanel(lbCase, cp); }
+  else if (e.key === 'n' || e.key === 'N') {
+    const cp = lbShots[cur].cp; hideShot(); setFlag(lbCase, cp, true);
+    const why = document.querySelector(`#cp-${CSS.escape(lbCase)}-${CSS.escape(cp)} input.why`);
+    if (why) { why.scrollIntoView({block: 'center'}); why.focus(); }
+  }
 });
 
 // ---- 绑定 ----
 document.querySelectorAll('[data-shot]').forEach(b => b.onclick = () => showShot(b.dataset.case, +b.dataset.shot));
-document.querySelectorAll('.savebtn').forEach(b => b.onclick = save);
-document.querySelectorAll('.setwho').forEach(b => b.onclick = () => {
-  const n = (prompt('审核人姓名', who()) || '').trim(); if (n) { try { localStorage.setItem('ek-reviewer', n); } catch (e) {} render(); } });
+document.getElementById('finishBtn').onclick = openFinish;
+document.getElementById('doFinish').onclick = doFinish;
+document.getElementById('cancelFinish').onclick = () => fin.hidden = true;
+signer.addEventListener('keydown', e => { if (e.key === 'Enter') doFinish(); });
+fin.addEventListener('click', e => { if (e.target === fin) fin.hidden = true; });
 document.querySelectorAll('.rvcase').forEach(box => {
-  const cid = box.dataset.case, panel = box.querySelector('.rvpanel');
-  box.querySelector('.rvb.ok').onclick = () => { panel.hidden = true; passCase(cid); };
-  box.querySelector('.rvb.ng').onclick = () => openPanel(cid, null);
-  box.querySelector('.rvb.reset').onclick = () => { if (confirm('清除这条用例的审核记录？')) { panel.hidden = true; resetCase(cid); } };
-  box.querySelector('.rvcancel').onclick = () => panel.hidden = true;
-  panel.querySelectorAll('.rvrow').forEach(row => {
-    const cb = row.querySelector('input[type=checkbox]'), tx = row.querySelector('input[type=text]');
-    cb.onchange = () => { tx.disabled = !cb.checked; if (cb.checked) tx.focus(); else tx.classList.remove('need'); };
-  });
-  box.querySelector('.rvsave').onclick = () => {
-    const issues = {}; let bad = false;
-    panel.querySelectorAll('.rvrow').forEach(row => {
-      const cb = row.querySelector('input[type=checkbox]'), tx = row.querySelector('input[type=text]');
-      if (!cb.checked) return;
-      if (!tx.value.trim()) { tx.classList.add('need'); bad = true; } else issues[row.dataset.cp] = tx.value.trim();
-    });
-    const err = panel.querySelector('.rverr');
-    if (!Object.keys(issues).length && !bad) { err.textContent = '至少勾一个有问题的监测点；都没问题就点「整条通过」。'; return; }
-    if (bad) { err.textContent = '勾选的监测点都要写原因。'; return; }
-    if (failCase(cid, issues)) { panel.hidden = true; toast(`${cid} 已标记为审核不通过`); }
-  };
+  const cid = box.dataset.case;
+  if (!box.querySelector('.rvbtns')) return;
+  box.querySelector('.rvb.ok').onclick = () => choosePass(cid);
+  box.querySelector('.rvb.ng').onclick = () => chooseFail(cid);
+  box.querySelector('.reset').onclick = () => { if (confirm('清除这条用例的审核结论？')) resetCase(cid); };
 });
-document.querySelectorAll('.flag').forEach(b => b.onclick = () => openPanel(b.dataset.case, b.dataset.cp));
+document.querySelectorAll('[data-role=flag]').forEach(cb => cb.onchange = () => {
+  const [cid, cp] = cb.dataset.k.split('|'); setFlag(cid, cp, cb.checked);
+  if (cb.checked) { const tx = cb.closest('.cpreview, .rvrow').querySelector('[data-role=reason]'); if (tx) tx.focus(); }
+});
+document.querySelectorAll('[data-role=reason]').forEach(tx => tx.oninput = () => {
+  const [cid] = tx.dataset.k.split('|'); ui.reason[tx.dataset.k] = tx.value; commit(cid);
+});
+if (SAVED.signed) { const b = document.getElementById('signed'); b.textContent = `已签名：${SAVED.reviewer} · ${SAVED.signed}`; b.hidden = false; }
 render(); route();
+if (SAVED.signed && !restored) setTimeout(() => toast(`这份审阅包由 ${SAVED.reviewer} 在 ${SAVED.signed} 签名保存。`), 300);
+else if (restored) setTimeout(() => { const n = counts(); toast(`已接着上次的进度：已审 ${n.pass + n.fail} / ${n.total} 条。`); }, 300);
 """
 
 
@@ -428,16 +570,66 @@ def match_review(reviews: list[dict], case: str, cp: str, sha: str) -> dict | No
     return None
 
 
+def code_map(code: dict, records: list[dict]) -> tuple[dict, dict]:
+    """从用例函数源码里切出每个监测点的「检查语句」和每一步的「操作语句」。
+
+    靠的是框架在收集阶段记下的监测点行号（refs）和 Python 语法树，不靠 AI 和人工标注：
+      检查语句  行号落在 refs 上的那条语句（多行调用整条取出）
+      操作语句  上一步最后一个检查之后、这一步第一个检查之前的语句
+    返回 ({监测点: [(行号, 代码)]}, {步骤号: [(行号, 代码)]})。
+    """
+    src, start, refs = code.get("source") or "", code.get("start") or 1, code.get("refs") or {}
+    src = textwrap.dedent(src)
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return {}, {}
+    fn = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if fn is None or not fn.body:
+        return {}, {}
+    lines = src.splitlines()
+    indent = fn.body[0].col_offset
+
+    def seg(stmts):
+        out = []
+        for a, b in stmts:
+            for i in range(a, b + 1):
+                text = lines[i - 1]
+                out.append((start + i - 1, text[indent:] if text[:indent].strip() == "" else text.strip()))
+        return out
+
+    at = {line - start + 1: cp for cp, line in refs.items()}
+    step_of = {r["cp"]: r["step"] for r in records}
+    checks, actions, pending = {}, {}, []
+    for node in fn.body:
+        if isinstance(node, ast.Expr) and isinstance(getattr(node, "value", None), ast.Constant) \
+                and isinstance(node.value.value, str):
+            continue  # 文档字符串
+        span = (node.lineno, node.end_lineno)
+        cp = next((at[i] for i in range(span[0], span[1] + 1) if i in at), None)
+        if cp is None:
+            pending.append(span)
+            continue
+        step = step_of.get(cp)
+        if step is not None and step not in actions:
+            actions[step] = seg(pending)
+            checks[cp] = seg([span])
+        else:  # 同一步两个检查之间的语句，算在后一个检查前面
+            checks[cp] = seg(pending + [span])
+        pending = []
+    return checks, actions
+
+
 def run_chip(outcome: str) -> str:
     return f'<span class="chip {RUN_KIND.get(outcome, "skip")}">{E(outcome)}</span>'
 
 
-def _img(path: Path) -> str:
-    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
+def code_html(snippet: list[tuple[int, str]]) -> str:
+    return ('<pre class="code">' + "".join(f'<div><span class="ln">{n}</span><span>{E(t)}</span></div>' for n, t in snippet)
+            + "</pre>")
 
 
-TOOLS = ('<span class="who">审核人 <b class="whoname">未设置</b> <button class="linkbtn setwho">更改</button></span>'
-         '<button class="btn savebtn">保存审核结果</button>')
+PROGRESS = '<span class="prog">已审 <b class="pdone">0</b> / <span class="ptotal">0</span> 条</span>'
 
 
 # ---------------- 总览 ----------------
@@ -448,26 +640,32 @@ def overview_view(run: dict) -> str:
     rows = "".join(
         f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
         f'<td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
-        f'<td><a href="#{E(c["id"])}" style="color:inherit">{E(c.get("title", ""))}</a></td>'
+        f'<td>{E(c.get("title", ""))}</td>'
         f'<td>{run_chip(c["outcome"])}</td><td class="rv"></td>'
         f'<td class="muted">{c.get("duration", 0):.1f}s</td></tr>' for c in cases)
-    env = "".join(f"<span>{E(k)} {E(str(v))}</span>" for k, v in run.get("env", {}).items())
+    env = "".join(f"<span>{E(k)} {E(str(v))}</span>" for k, v in run.get("env", {}).items() if v)
     tiles = (f'<div class="tile"><b>{len(cases)}</b><span>用例</span></div>'
              f'<div class="tile pass"><b>{run_ok}</b><span>运行通过</span></div>'
              f'<div class="tile fail"><b>{len(cases) - run_ok}</b><span>运行未通过</span></div>'
              f'<div class="tile pass"><b id="t-rv-pass">0</b><span>审核通过</span></div>'
              f'<div class="tile fail"><b id="t-rv-fail">0</b><span>审核不通过</span></div>'
-             f'<div class="tile warn"><b id="t-rv-todo">0</b><span>待审核</span></div>')
+             f'<div class="tile warn"><b id="t-rv-todo">0</b><span>还没审</span></div>')
     return (f'<section class="view" data-view="home"><header class="top"><div class="in">'
-            f'<nav class="crumb"><b>{E(run["title"])}</b></nav><div class="actions">{TOOLS}</div></div></header>'
+            f'<nav class="crumb"><b>{E(run["title"])}</b><span class="signed" id="signed" hidden></span></nav><div class="actions">{PROGRESS}'
+            f'<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
             f'<main class="wrap"><h1>{E(run["title"])}</h1>'
             f'<div class="meta"><span>{E(run["started"])} 开始，耗时 {run["seconds"]}s</span>{env}</div>'
+            f'<div class="callout warn" id="nokeep" hidden>这个浏览器不允许保存草稿：审完之前不要关页面。</div>'
+            f'<div class="progress"><b>审核进度</b><div class="pbar"><i></i></div><span class="ptext muted"></span>'
+            f'<a class="btn primary" id="goTodo" href="#home">开始审核 →</a></div>'
             f'<div class="tiles">{tiles}</div>'
-            f'<div class="howto"><b>怎么审：</b>点用例编号进去，对照「原文 → 步骤 → 监测点 → 截图」看框得对不对、判定合不合理；'
-            f'没问题点「整条通过」，有问题点「不通过」并勾出有问题的监测点、写原因。全部审完点右上角「保存审核结果」，'
-            f'把下载得到的文件发回。</div>'
+            f'<div class="howto"><b>怎么审</b><ol>'
+            f'<li>点「开始审核」进入第一条。每条从上往下看：原始用例 → 「文字 | 代码 | 截图」逐条对应。</li>'
+            f'<li>看完在页面最下面选「通过」或「不通过」；不通过就勾出有问题的监测点、写原因（截图旁边也能直接勾）。结论自动记下，不用逐条保存。</li>'
+            f'<li>点「下一条未审」继续。中途关掉没关系，用同一个浏览器再打开会接着上次的进度。</li>'
+            f'<li>全部审完点右上角「完成审核」，签一次名，下载新的审阅包发出去。</li></ol></div>'
             f'<div class="toolbar"><div class="seg"><button class="on" data-f="all">全部</button>'
-            f'<button data-f="runbad">运行未通过</button><button data-f="todo">待审核</button>'
+            f'<button data-f="runbad">运行未通过</button><button data-f="todo">还没审</button>'
             f'<button data-f="rvbad">审核不通过</button></div><input id="q" placeholder="按编号或标题筛选"></div>'
             f'<div class="tablewrap"><table class="overview"><thead><tr><th>编号</th><th>标题</th><th>运行结果</th>'
             f'<th>人工审核</th><th>耗时</th></tr></thead><tbody>{rows}</tbody></table>'
@@ -476,14 +674,19 @@ def overview_view(run: dict) -> str:
 
 # ---------------- 用例 ----------------
 
-def case_view(run: dict, case: dict, index: int, run_dir: Path) -> str:
+def case_view(run: dict, case: dict, index: int) -> str:
+    """顺序：原文 → 「文字 | 代码 | 截图」逐条对应 → 完整代码 → 审核结论。先看完证据，最后才下结论。"""
     cases = run["cases"]
     cid = case["id"]
     records = case.get("records", [])
     code = case.get("code", {})
     lines = code.get("refs", {})
-    imgs = {r["cp"]: _img(run_dir / _safe(cid) / r["file"]) for r in records if r.get("file")}
-    shot_at = {cp: i for i, cp in enumerate(cp for cp in (r["cp"] for r in records) if cp in imgs)}
+    checks_code, actions_code = code_map(code, records)
+    shot_at = {cp: i for i, cp in enumerate(r["cp"] for r in records if r.get("file"))}
+    steps: dict[int, list[dict]] = {}
+    for r in records:
+        steps.setdefault(r["step"], []).append(r)
+    step_from = {sn: case["checkpoints"].get(rs[0]["cp"], {}).get("from") or [] for sn, rs in steps.items()}
 
     prev_c = cases[index - 1] if index > 0 else None
     next_c = cases[index + 1] if index + 1 < len(cases) else None
@@ -493,100 +696,103 @@ def case_view(run: dict, case: dict, index: int, run_dir: Path) -> str:
            + (f'<a class="btn" href="#{E(next_c["id"])}" title="{E(next_c.get("title", ""))}">{E(next_c["id"])} →</a>'
               if next_c else '<a class="btn" aria-disabled="true">下一条 →</a>'))
 
-    def thumb(cp, cls=""):
-        if cp not in imgs:
-            return '<span class="muted">未执行，无截图</span>'
-        return (f'<button class="thumb {cls}" data-case="{E(cid)}" data-shot="{shot_at[cp]}" title="点击看大图">'
-                f'<img loading="lazy" data-cp="{E(cp)}" src="{imgs[cp]}" alt="监测点 {E(cp)} 截图"></button>')
-
-    # 对应关系：原文条目 → 步骤 → 监测点 → 代码 → 截图
+    # 原始用例：编号条目后面标出被哪几步覆盖（运行前已检查每条都被覆盖）
+    orig = case.get("original") or {}
     items = case.get("original_items") or {}
+    blocks = []
+    for key, text in orig.items():
+        numbered = {int(k): v for k, v in (items.get(key) or {}).items()}
+        if numbered:
+            lis = []
+            for n, v in sorted(numbered.items()):
+                cov = [sn for sn in sorted(steps) if n in step_from[sn]]
+                tag = ("<span class=\"cov\">→" + "".join(f'<a href="#{E(cid)}/s{sn}">步骤{sn}</a>' for sn in cov) + "</span>"
+                       if cov else '<span class="cov none">没被覆盖</span>')
+                lis.append(f'<li><span class="n">{n}</span><span>{E(v)}</span>{tag}</li>')
+            blocks.append(f'<h3>{E(key)}</h3><ol class="olist">{"".join(lis)}</ol>')
+        else:
+            blocks.append(f'<h3>{E(key)}</h3><pre class="rawpre">{E(str(text).strip())}</pre>')
+    orig_html = "".join(blocks) or '<p class="muted">形式化用例里没有附原文。</p>'
+    fixtures = case.get("fixtures") or {}
+    pre = "".join(f'<li>{E(p)}{f" → <code>{E(fixtures[p])}</code>" if fixtures.get(p) else ""}</li>'
+                  for p in case.get("preconditions", [])) or "<li>无</li>"
+    texts = (f'<div class="grid2"><div class="card"><h2>原始用例（原文）</h2>'
+             f'<div class="muted">「→ 步骤 n」表示这一条翻译成了第几步；运行前已检查每一条都被覆盖。</div>{orig_html}</div>'
+             f'<div class="card"><h2>前提条件（翻译后）</h2>'
+             f'<div class="muted">每条都在词表里登记过，箭头后面是负责建立并确认它的 fixture（公共 setup / teardown，写一次全部用例共用）。</div>'
+             f'<ul class="prelist">{pre}</ul></div></div>')
+
+    # 文字 | 代码 | 截图
     ops = {int(k): v for k, v in (items.get("操作步骤") or {}).items()}
     exps = {int(k): v for k, v in (items.get("期望结果") or {}).items()}
-    numbers = sorted(set(ops) | set(exps))
-    trace_rows = []
-    for n in numbers or [None]:
-        recs = [r for r in records if n is None or n in (case["checkpoints"].get(r["cp"], {}).get("from") or [])]
-        src = ""
-        if n is not None:
-            src = (f'<div><span class="n">操作{n}</span>{E(ops.get(n, "—"))}</div>'
-                   f'<div><span class="n">期望{n}</span>{E(exps.get(n, "—"))}</div>')
-        for i, r in enumerate(recs):
-            first_of_step = i == 0 or recs[i - 1]["step"] != r["step"]
-            step_span = sum(1 for x in recs if x["step"] == r["step"])
-            k = RUN_KIND.get(r["status"], "skip")
-            trace_rows.append(
-                "<tr>"
-                + (f'<td class="src" rowspan="{len(recs)}">{src or "（未附原文）"}</td>' if i == 0 else "")
-                + (f'<td rowspan="{step_span}">步骤 {r["step"]}：{E(r["action"])}</td>' if first_of_step else "")
-                + f'<td><a href="#{E(cid)}/{E(r["cp"])}"><span class="dot {k}"></span><code>{E(r["cp"])}</code></a> {E(r["expect"])}</td>'
-                + f'<td><code>{E(code.get("file", "").split("/")[-1])}:{lines.get(r["cp"], "—")}</code></td>'
-                + f"<td>{thumb(r['cp'])}</td></tr>")
-    trace = (f'<h2>对应关系</h2><div class="muted">原文每一条都必须被翻译覆盖（运行前检查）；每个监测点恰好一次检查、一张截图。'
-             f'这张表由代码按形式化用例和运行记录生成。</div>'
-             f'<div class="tablewrap" style="margin-top:10px"><table class="trace"><thead><tr><th>原文</th><th>翻译后的步骤</th>'
-             f'<th>监测点（预期）</th><th>代码</th><th>截图</th></tr></thead><tbody>{"".join(trace_rows)}</tbody></table></div>')
-
-    # 人工审核
-    points = [r for r in records if r.get("file")]
-    rows = "".join(
-        f'<div class="rvrow" data-cp="{E(r["cp"])}"><label><input type="checkbox"><code>{E(r["cp"])}</code> {E(r["expect"])}</label>'
-        f'<input type="text" placeholder="哪里有问题（必填），例如：框错了元素 / 预期写错 / 判定不该只看「可见」" disabled></div>'
-        for r in points)
-    review = (f'<div class="card rvcase" data-case="{E(cid)}"><div class="rvhead"><b>人工审核</b><span class="casestate"></span></div>'
-              f'<div class="muted" style="margin-top:4px">审核看的是「监测点找得对不对、判定合不合理」，和运行通过与否无关。</div>'
-              + (f'<div class="rvbtns"><button class="rvb ok">✓ 整条通过</button><button class="rvb ng">✗ 不通过…</button>'
-                 f'<button class="rvb reset" hidden>清除本条审核</button></div>'
-                 f'<div class="rvpanel" hidden><div class="muted">勾出有问题的监测点并写原因；没勾的视为通过。</div>{rows}'
-                 f'<div class="rvact"><button class="btn primary rvsave">保存</button><button class="btn rvcancel">取消</button>'
-                 f'<span class="rverr"></span></div></div>' if points else
-                 '<div class="muted" style="margin-top:8px">没有截图，无法审核。</div>'
-                 '<div class="rvbtns" hidden><button class="rvb ok"></button><button class="rvb ng"></button>'
-                 '<button class="rvb reset"></button></div><div class="rvpanel" hidden><button class="rvsave"></button>'
-                 '<button class="rvcancel"></button><span class="rverr"></span></div>')
-              + '<div class="rvmeta muted"></div></div>')
-
-    # 原文全文 + 前提条件
-    orig = case.get("original") or {}
-    orig_html = "".join(f"<h3>{E(k)}</h3><pre>{E(str(v).strip())}</pre>" for k, v in orig.items()) \
-        or '<p class="muted">形式化用例里没有附原文。</p>'
-    pre = "".join(f"<li>{E(p)}</li>" for p in case.get("preconditions", [])) or "<li>无</li>"
-    texts = (f'<div class="grid2" style="margin-top:16px"><div class="card orig"><h2 style="margin-top:0">原始用例（原文）</h2>{orig_html}</div>'
-             f'<div class="card"><h2 style="margin-top:0">前提条件（翻译后）</h2>'
-             f'<div class="muted">每条都在词表里登记过，由对应的 fixture 自动建立并确认。</div>'
-             f'<ul style="padding-left:20px">{pre}</ul></div></div>')
-
-    # 步骤与证据
-    blocks, steps = [], {}
-    for r in records:
-        steps.setdefault(r["step"], []).append(r)
+    fname = E(code.get("file", "").split("/")[-1])
+    rows = []
     for sn in sorted(steps):
-        items_html = []
-        for r in steps[sn]:
+        recs = steps[sn]
+        src = "".join((f'<div><span class="t">操作{n}</span>{E(ops[n])}</div>' if n in ops else "")
+                      + (f'<div><span class="t">期望{n}</span>{E(exps[n])}</div>' if n in exps else "")
+                      for n in step_from[sn])
+        act = actions_code.get(sn)
+        rows.append(
+            f'<div class="steprow" id="cp-{E(cid)}-s{sn}"><div class="c c-text">'
+            f'<div class="lbl"><span class="num">{sn}</span>步骤 {sn} · 操作</div><div class="act">{E(recs[0]["action"])}</div>'
+            + (f'<div class="from">{src}</div>' if src else "") + '</div>'
+            f'<div class="c c-code"><div class="lbl">操作代码 <span class="muted">{fname}</span></div>'
+            + (code_html(act) if act else '<div class="nocode">没有单独的操作语句：操作写在下面的检查语句里（比如查询用例库），或者已由前提条件的 fixture 完成。</div>')
+            + '</div></div>')
+        for r in recs:
+            cp = r["cp"]
             k = RUN_KIND.get(r["status"], "skip")
+            snippet = checks_code.get(cp)
             ra = (f'<dl class="ra"><dt>判定</dt><dd>{E(r.get("rule") or "—")}</dd>'
                   f'<dt>实际</dt><dd class="{"bad" if k == "fail" else ""}">{E(r.get("actual") or "—")}</dd></dl>')
             if r.get("file"):
-                rv = (f'<div class="cpreview" data-cp="{E(r["cp"])}"><span class="lab muted">审核</span><span class="st"></span>'
-                      f'<button class="linkbtn flag" data-case="{E(cid)}" data-cp="{E(r["cp"])}">标记这个监测点有问题</button>'
-                      f'<span class="reason"></span></div>')
-                tr = (f'<details class="trace"><summary>追溯信息</summary><dl>'
-                      f'<dt>代码</dt><dd><code>{E(code.get("file", ""))}:{lines.get(r["cp"], "—")}</code></dd>'
-                      f'<dt>截图</dt><dd>{E(r["file"])}</dd><dt>sha256</dt><dd><code>{E(r["sha256"])}</code></dd>'
-                      f'<dt>标注</dt><dd>{E(r.get("highlight") or "—")}</dd></dl></details>')
-                pic = (f'<figure class="shot"><button data-case="{E(cid)}" data-shot="{shot_at[r["cp"]]}" title="点击看大图">'
-                       f'<img loading="lazy" data-cp="{E(r["cp"])}" src="{imgs[r["cp"]]}" alt="监测点 {E(r["cp"])} 截图"></button></figure>')
+                key = f"{E(cid)}|{E(cp)}"
+                review = (f'<div class="cpreview" data-cp="{E(cp)}"><span class="st"></span>'
+                          f'<label class="flagbox"><input type="checkbox" data-role="flag" data-k="{key}">这个监测点有问题</label>'
+                          f'<input type="text" class="why" data-role="reason" data-k="{key}" hidden '
+                          f'placeholder="哪里有问题（必填），例如：框错了元素 / 预期写错 / 判定不该只看「可见」"></div>')
+                trace = (f'<details class="trace"><summary>追溯信息</summary><dl>'
+                         f'<dt>截图</dt><dd>{E(r["file"])}</dd><dt>sha256</dt><dd><code>{E(r["sha256"])}</code></dd>'
+                         f'<dt>标注</dt><dd>{E(r.get("highlight") or "—")}</dd></dl></details>')
+                shot = (f'<figure class="shot"><button data-case="{E(cid)}" data-shot="{shot_at[cp]}" title="点击看大图">'
+                        f'<img loading="lazy" data-img="{E(cid)}/{E(cp)}" alt="监测点 {E(cp)} 截图"></button></figure>{review}')
             else:
-                rv, tr = '<p class="muted" style="margin-top:12px">没有截图，无法审核。</p>', ""
-                pic = '<div class="noshot">未执行<br>前面的监测点已经失败，这一步没有跑到</div>'
-            items_html.append(
-                f'<article class="cp" id="cp-{E(cid)}-{E(r["cp"])}"><div>'
-                f'<div class="cphead"><span class="cpid">{E(r["cp"])}</span>'
-                f'<span class="pair"><span class="lab">运行</span>{run_chip(r["status"])}</span></div>'
-                f'<div class="expect">{E(r["expect"])}</div>{ra}{rv}{tr}</div>{pic}</article>')
-        blocks.append(f'<section class="step"><div class="stephead"><span class="num">{sn}</span>'
-                      f'<div><div class="lab">第 {sn} 步 · 操作</div><div class="act">{E(steps[sn][0]["action"])}</div></div>'
-                      f'</div>{"".join(items_html)}</section>')
+                trace = ""
+                shot = '<div class="noshot">未执行，没有截图<br>前面的监测点已经失败，这一条没有跑到</div>'
+            rows.append(
+                f'<article class="cprow" id="cp-{E(cid)}-{E(cp)}">'
+                f'<div class="c c-text"><div class="lbl"><span class="cpid">{E(cp)}</span>监测点 · 预期</div>'
+                f'<div class="expect">{E(r["expect"])}</div>'
+                f'<div class="runline"><span class="pair"><span class="lab">运行</span>{run_chip(r["status"])}</span></div></div>'
+                f'<div class="c c-code"><div class="lbl">检查代码 <span class="muted">{fname}:{lines.get(cp, "—")}</span></div>'
+                + (code_html(snippet) if snippet else '<div class="nocode">没找到这一行代码</div>')
+                + f'{ra}{trace}</div><div class="c c-shot">{shot}</div></article>')
+    chain = (f'<h2>文字 → 代码 → 截图</h2><div class="muted">一行一个监测点：左边是翻译后的预期，中间是实际执行的那条检查语句，'
+             f'右边是这条语句截下的图。每个监测点恰好一条检查语句、一张截图，运行前后框架都核对过；这些内容全部由代码从用例文件、'
+             f'源码和运行记录生成。</div>'
+             f'<div class="chain"><div class="chainhead"><div><b>文字</b>原文 → 翻译后的步骤和预期</div>'
+             f'<div><b>代码</b>实际执行的语句</div><div><b>截图</b>这条检查语句截的图</div></div>{"".join(rows)}</div>')
+
+    # 人工审核：放在最后，看完证据再下结论
+    points = [r for r in records if r.get("file")]
+    checklist = "".join(
+        f'<div class="rvrow"><label><input type="checkbox" data-role="flag" data-k="{E(cid)}|{E(r["cp"])}">'
+        f'<code>{E(r["cp"])}</code> {E(r["expect"])}</label>'
+        f'<input type="text" data-role="reason" data-k="{E(cid)}|{E(r["cp"])}" disabled '
+        f'placeholder="哪里有问题（必填）"></div>' for r in points)
+    review = (f'<div class="card rvcase" id="rv-{E(cid)}" data-case="{E(cid)}">'
+              f'<div class="rvhead"><b>人工审核</b><span class="casestate"></span></div>'
+              f'<div class="muted" style="margin-top:4px">看完上面的原文、代码和截图再下结论：监测点找得对不对、判定合不合理。'
+              f'和运行通过与否无关，运行失败的用例也可以「通过」（失败成立、证据正确）。</div>'
+              + (f'<div class="rvbtns"><button class="rvb ok" aria-pressed="false">✓ 通过</button>'
+                 f'<button class="rvb ng" aria-pressed="false">✗ 不通过</button>'
+                 f'<button class="linkbtn reset" hidden>清除结论</button></div>'
+                 f'<div class="rvpanel" hidden><div class="muted">勾出有问题的监测点并写原因，没勾的视为通过。</div>{checklist}'
+                 f'<div class="rvhint"></div></div>' if points else
+                 '<div class="muted" style="margin-top:8px">没有截图，无法审核。</div>')
+              + '<div class="rvnext"><span class="muted">结论自动记下，不用单独保存；全部审完在总览签一次名。</span>'
+                '<a class="btn nexttodo" href="#home">下一条未审 →</a></div></div>')
 
     callouts = ""
     if case.get("error"):
@@ -598,13 +804,13 @@ def case_view(run: dict, case: dict, index: int, run_dir: Path) -> str:
     env = run.get("env", {})
     return (f'<section class="view" data-view="{E(cid)}" hidden><header class="top"><div class="in">'
             f'<nav class="crumb"><a href="#home">{E(run["title"])}</a><span>›</span><b>{E(cid)}</b></nav>'
-            f'<div class="actions">{nav}{TOOLS}</div></div></header><main class="wrap">'
+            f'<div class="actions">{PROGRESS}{nav}</div></div></header><main class="wrap">'
             f'<div class="muted">第 {index + 1} / {len(cases)} 条</div>'
             f'<h1><span class="id">{E(cid)}</span>{E(case.get("title", ""))}</h1>'
             f'<div class="meta"><span class="pair"><span class="lab">运行结果</span>{run_chip(case["outcome"])}</span>'
             f'<span class="pair"><span class="lab">人工审核</span><span class="casestate"></span></span>'
             f'<span>被测版本 {E(str(env.get("被测版本", "—")))}</span><span>耗时 {case.get("duration", 0):.1f}s</span></div>'
-            f'{callouts}{review}{trace}{texts}<h2>步骤与证据</h2>{"".join(blocks)}{_source_block(code)}'
+            f'{callouts}{texts}{chain}{_source_block(code)}{review}'
             f'<div class="bottomnav">{nav}</div></main></section>')
 
 
@@ -618,49 +824,55 @@ def _source_block(code) -> str:
     for i, text in enumerate(code["source"].rstrip("\n").split("\n")):
         no = code["start"] + i
         tag = f'<i>← 监测点 {", ".join(marks[no])}</i>' if no in marks else ""
-        out.append(f'<div class="{"mark" if no in marks else ""}"><span class="ln">{no}</span>{E(text)}{tag}</div>')
-    return (f'<details class="code"><summary>用例代码 {E(code.get("file", ""))}（监测点所在行已标出）</summary>'
-            f'<div class="src">{"".join(out)}</div></details>')
+        out.append(f'<div class="{"mark" if no in marks else ""}"><span class="ln">{no}</span><span>{E(text)}{tag}</span></div>')
+    return (f'<details class="code"><summary>整个用例函数 {E(code.get("file", ""))}（监测点所在行已标出）</summary>'
+            f'<pre class="code">{"".join(out)}</pre></details>')
 
 
 # ---------------- 文件 ----------------
 
 def build_doc(run_dir: Path, reviews: list[dict]) -> tuple[str, dict]:
-    """一轮运行 → 一个自包含 HTML（审阅包）。"""
+    """一轮运行 → 一个自包含 HTML（审阅包）。每张截图只嵌一份。"""
     run = load_run(run_dir)
     cases = run["cases"]
-    embedded, meta_cases = [], []
+    embedded, meta_cases, blobs = [], [], []
     for c in cases:
+        checks_code, _ = code_map(c.get("code", {}), c.get("records", []))
         points = []
         for r in c.get("records", []):
             if not r.get("file"):
                 continue
+            data = base64.b64encode((run_dir / _safe(c["id"]) / r["file"]).read_bytes()).decode()
+            blobs.append(f'<script type="text/plain" id="img:{E(c["id"])}/{E(r["cp"])}">{data}</script>')
             m = match_review(reviews, c["id"], r["cp"], r["sha256"])
             if m and m["state"] == "valid":
                 embedded.append({k: v for k, v in m.items() if k != "state"})
             points.append({"cp": r["cp"], "sha": r["sha256"],
-                           "stale": {k: m[k] for k in ("verdict", "reviewer", "time")} if m and m["state"] == "stale" else None})
+                           "stale": {k: m.get(k, "") for k in ("verdict", "reviewer", "time")} if m and m["state"] == "stale" else None})
         shots = [{"cp": r["cp"], "step": r["step"], "action": r["action"], "expect": r["expect"],
                   "rule": r.get("rule", ""), "actual": r.get("actual", ""), "status": r["status"],
-                  "kind": RUN_KIND.get(r["status"], "skip")} for r in c.get("records", []) if r.get("file")]
+                  "kind": RUN_KIND.get(r["status"], "skip"), "code": checks_code.get(r["cp"], [])}
+                 for r in c.get("records", []) if r.get("file")]
         meta_cases.append({"id": c["id"], "title": c.get("title", ""), "outcome": c["outcome"], "points": points,
                            "unrun": sum(1 for r in c.get("records", []) if not r.get("file")),
                            "expects": {r["cp"]: r["expect"] for r in c.get("records", [])}, "shots": shots})
     meta = {"doc_id": hashlib.sha1(f'{run["title"]}|{run["started"]}'.encode()).hexdigest()[:12],
             "title": run["title"], "started": run["started"], "stem": _safe(run_dir.name), "cases": meta_cases}
-    views = overview_view(run) + "".join(case_view(run, c, i, run_dir) for i, c in enumerate(cases))
+    saved = {"reviewer": "", "signed": "", "reviews": embedded}
+    views = overview_view(run) + "".join(case_view(run, c, i) for i, c in enumerate(cases))
 
     def j(obj):  # 放进 <script> 里的 JSON：把 < 转义，避免提前结束标签
         return json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c")
 
     doc = (f'<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
-           f'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">'
-           f"<title>{E(run['title'])}</title><style>{CSS}</style></head><body>{views}{LIGHTBOX}"
+           f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
+           f'<link rel="icon" href="data:,"><title>{E(run["title"])}</title><style>{CSS}</style></head><body>'
+           f'{views}{LIGHTBOX}{FINISH}'
            f'<script type="application/json" id="ek-run">{j(meta)}</script>'
-           f'<script type="application/json" id="ek-reviews">{j({"reviews": embedded})}</script>'
-           f"<script>{JS}</script></body></html>")
+           f'<script type="application/json" id="ek-reviews">{j(saved)}</script>'
+           f'{"".join(blobs)}<script>{JS}</script></body></html>')
     ok = sum(c["outcome"] == "通过" for c in cases)
-    return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ok": ok}
+    return doc, {"title": run["title"], "started": run["started"], "total": len(cases), "ok": ok, "shots": len(blobs)}
 
 
 def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = None) -> list[Path]:
@@ -675,13 +887,14 @@ def build(run_dirs: list[Path], out: Path, review_paths: list[Path] | None = Non
         files.append(f)
         size = f.stat().st_size / 1024 / 1024
         rows.append(f'<tr><td><a href="{f.name}"><b>{E(s["title"])}</b></a></td><td class="muted">{E(s["started"])}</td>'
-                    f'<td>{run_chip("通过") if s["ok"] == s["total"] else run_chip("失败")}　{s["ok"]} / {s["total"]}</td>'
-                    f'<td><a class="btn" href="{f.name}">打开</a> <a class="btn" href="{f.name}" download>下载审阅包（{size:.1f} MB）</a></td></tr>')
+                    f'<td>{run_chip("通过") if s["ok"] == s["total"] else run_chip("失败")}　{s["ok"]} / {s["total"]} 条</td>'
+                    f'<td><a class="btn" href="{f.name}">打开</a> <a class="btn" href="{f.name}" download>下载（{size:.1f} MB）</a></td></tr>')
     index = (f'<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
-             f'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">'
-             f'<title>测试运行</title><style>{CSS}</style></head><body><main class="wrap"><h1>测试运行</h1>'
-             f'<div class="muted">每轮运行是一个审阅包（单个 HTML，图片内嵌）。可以直接打开看，也可以下载后离线审核，'
-             f'审完点「保存审核结果」，把下载得到的新文件发回。</div>'
+             f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
+             f'<link rel="icon" href="data:,"><title>测试运行</title><style>{CSS}</style></head><body><main class="wrap"><h1>测试运行</h1>'
+             f'<div class="muted">一轮运行只跑一个套件，生成一个审阅包（单个 HTML，图片内嵌）。下载后用浏览器打开，逐条给结论，'
+             f'全部审完点「完成审核」签一次名，得到新的审阅包发出去。这里列的是 CI 里互相独立的几轮运行，'
+             f'其中两轮故意注入了缺陷，用来展示失败时报告的样子。</div>'
              f'<div class="tablewrap" style="margin-top:18px"><table class="overview"><thead><tr><th>运行</th><th>开始</th>'
              f'<th>运行结果</th><th></th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></main></body></html>')
     (out / "index.html").write_text(index, encoding="utf-8")
@@ -694,13 +907,13 @@ def _safe(text: str) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="证据目录 → 审阅包（单个 HTML）")
-    ap.add_argument("runs", nargs="+", type=Path, help="一个或多个证据目录（含 run.json）")
+    ap.add_argument("runs", nargs="+", type=Path, help="一个或多个证据目录（含 run.json），每个目录是一轮运行")
     ap.add_argument("-o", "--out", type=Path, default=Path("site"))
     ap.add_argument("--reviews", type=Path, action="append", default=[],
                     help="已存档的审核记录（reviews.json 或其所在目录），可多次指定")
     args = ap.parse_args(argv)
     for f in build(args.runs, args.out, args.reviews):
-        print(f"审阅包：{f}")
+        print(f"审阅包：{f}（{f.stat().st_size / 1024 / 1024:.1f} MB）")
     print(f"入口：{args.out / 'index.html'}")
 
 

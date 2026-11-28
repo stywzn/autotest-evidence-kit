@@ -105,6 +105,8 @@ def load_specs(spec_dir: Path) -> dict:
                           "original_items": {"操作步骤": ops, "期望结果": exps},
                           "preconditions": list(c.get("preconditions") or []),
                           "checkpoints": checkpoints}
+    for c in cases.values():  # 报告里展示「前提条件 → 由哪个 fixture 建立」
+        c["fixtures"] = {p: vocab.get(p, "") for p in c["preconditions"]}
     return {"cases": cases, "vocab": vocab, "problems": problems}
 
 

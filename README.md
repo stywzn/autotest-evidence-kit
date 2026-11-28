@@ -27,21 +27,21 @@
 8. [通过接口集成到平台](#8-通过接口集成到平台)
 9. [同一软件，报告必须一样](#9-同一软件报告必须一样)
 10. [评审、返工跟踪、责任边界](#10-评审返工跟踪责任边界)
-11. [报告怎么呈现：图文对应、少而精](#11-报告怎么呈现图文对应少而精)
+11. [报告怎么呈现：文字 → 代码 → 截图逐条对应](#11-报告怎么呈现文字--代码--截图逐条对应)
 
 | # | 卡点 | 根因 | 解法 | 验收 |
 |---|---|---|---|---|
-| 1 | 文字翻成代码有歧义 | 原文有隐含前提、一步里混着几个预期、预期没法判定 | 先翻成**形式化用例**再生成代码，前提只能用登记过的说法；**原文每一条都要被覆盖** | 运行前对账，报告里有逐条追溯表 |
+| 1 | 文字翻成代码有歧义 | 原文有隐含前提、一步里混着几个预期、预期没法判定 | 先翻成**形式化用例**再生成代码，前提只能用登记过的说法；**原文每一条都要被覆盖** | 运行前对账；报告里原文条目标出「→ 步骤 n」，用例页三列逐条对应 |
 | 2 | 截图多一张或少一张 | 截图和断言是两个调用，靠人自觉配对 | 断言加截图合成一个调用，**四层对账** | 9 种违规写法都被拦下 |
 | 3 | 截图不准、没重点 | 截图时机、视口、缩放、动画、遮挡 | 先断言再等页面稳定，由浏览器画框，**用像素校验框的位置** | 4 个问题能复现，也能修好 |
 | 4 | 元素抓不到，或框错了元素 | 选择器不稳定、异步渲染、canvas、AI 凭空写定位 | 定位约定、集中管理，**注入缺陷时用例必须失败** | CI 里注入缺陷 |
 | 5 | 有头模式截图不稳定 | 跑在个人桌面、窗口最小化、有头和无头混用 | 固定执行机和模式，只截页面 | 调研结论 |
-| 6 | setup / teardown 重复写 | 没有分层 | 框架插件、项目 fixture、业务步骤三层 | demo 结构 |
-| 7 | 冒烟和回归各维护一套用例 | 用例按套件复制 | **套件 = 编号清单**，框架单独发版 | `--suite` |
+| 6 | setup / teardown 重复写 | 没有分层 | 框架插件、项目 fixture、业务步骤三层；每条前提对应一个 fixture | demo 结构，各框架做法对照 |
+| 7 | 冒烟和回归各维护一套用例 | 用例按套件复制 | **框架是有版本的包，套件 = 编号清单**；分层对照 ISTQB 测试自动化大纲 | `--suite` 换清单即换套件 |
 | 8 | 接口集成，接口还会变 | 直接依赖平台的数据格式 | **平台消费数据，不消费 HTML**；加适配层和契约检查 | 调研结论 |
-| 9 | 同一软件跑出的报告不一样 | 随机数据、时间、版本漂移 | 锁定已确认版本、固定数据和环境，**连跑比对** | 13 张截图 sha256 全同 |
-| 10 | 报告发出去审，审完要收回来 | 报告和审核混在一起，审核结果散在聊天里 | **单文件审阅包**：下载后离线审，审核写回文件；**绑定证据哈希** | 生成 → 审核 → 保存 → 回收 → 沿用，整条走通 |
-| 11 | 光有图看不懂，文字又啰嗦 | 说明文字随手写 | 图上只标「编号 ✔/✘」，图旁写**预期 / 判定 / 实际**三行 | demo 报告 |
+| 9 | 同一软件跑出的报告不一样 | 随机数据、时间、版本漂移 | 锁定已确认版本、固定数据和环境，**连跑比对** | 21 张截图 sha256 全同 |
+| 10 | 报告发出去审，审完要收回来 | 报告和审核混在一起，审核结果散在聊天里 | **单文件审阅包**：逐条点通过 / 不通过，最后签一次名、保存成新文件；**绑定证据哈希** | 生成 → 审核 → 签名保存 → 回收 → 沿用，整条走通 |
+| 11 | 对不上「哪句话、哪行代码、哪张图」 | 报告只有图，或者代码只给行号 | 用例页三列对齐：**文字 / 实际执行的代码 / 截图**；图旁写预期、判定、实际 | demo 报告 |
 
 ---
 
@@ -77,7 +77,7 @@
 - **监测点编号自动生成**：第 2 步第 1 条预期是 `2.1`，截图文件是 `02-01.png`。
 - **每一步写明来自原文第几条**（`from: [1]`）。运行前检查两件事：原文的每一条都至少被一步覆盖（漏翻直接报错），`from` 引用的条目在原文里确实存在。
 
-这样「原文条目 → 翻译后的步骤 → 监测点 → 代码行 → 截图」每一环都有编号，报告里能生成一张逐条对应的追溯表。这就是需求追溯矩阵的做法：记录开发过程中两个以上产物之间的对应关系（[NIST 定义](https://csrc.nist.gov/glossary/term/traceability_matrix)），这里落到了用例粒度。
+这样「原文条目 → 翻译后的步骤 → 监测点 → 代码 → 截图」每一环都有编号，报告能逐条对上（见第 11 节）。这就是需求追溯矩阵的做法：记录开发过程中两个以上产物之间的对应关系（[NIST 定义](https://csrc.nist.gov/glossary/term/traceability_matrix)），这里落到了用例粒度。
 
 这里没用 Gherkin 那样的「文字匹配」，改成**按编号绑定**。中文描述改几个字也不会断开绑定，对账靠编号：代码里 `ev.check("2.1", …)` 的编号必须和形式化用例的监测点一一对应。
 
@@ -207,25 +207,92 @@
 
 ## 6. 公共 setup / teardown 只写一次
 
+**原则：前置和清理按层放，每层只写一次，用例只「声明需要什么」。**
+
 | 层 | 放什么 | 怎么复用 |
 |---|---|---|
-| 框架插件 | 证据收集、对账、套件加载、规则检查 | 项目根 `conftest.py` 写一行 `pytest_plugins = ["evidence_kit.plugin"]` |
+| 框架插件 | 证据收集、对账、套件加载、规则检查 | 根目录 `conftest.py` 写一行 `pytest_plugins = ["evidence_kit.plugin"]` |
 | 项目 fixture | 打开被测系统、校验版本、造数据和清数据；`yield` 之前是 setup，之后是 teardown，用例失败也会执行 | pytest 按目录自动加载，用例参数里写名字就生效 |
 | 业务步骤 | 新建、查询这类多条用例共用的操作 | `from steps import create_case` |
 
-每条用例的 `setup.sql` / `cleanup.sql` 可以收进第二层：写一个按用例编号找脚本并执行的 fixture，用 `yield` 保证一定会清理。TypeScript 里对应的是 `test.extend` 定义的 fixture。
+形式化用例里的每条前提条件对应一个 fixture（在 `specs/_preconditions.yaml` 登记），报告里会写出「前提 → 由哪个 fixture 建立」。每条用例的 `setup.sql` / `cleanup.sql` 可以收进第二层：写一个按用例编号找脚本并执行的 fixture，用 `yield` 保证一定会清理。
+
+**各框架的对应做法**（都已核对官方文档）：
+
+| 框架 | 公共前置 / 后置 | 共用的操作 |
+|---|---|---|
+| pytest | fixture 写在 `conftest.py` 里，按目录生效（[fixtures](https://docs.pytest.org/en/stable/how-to/fixtures.html)）。框架打成插件包，用 `pytest11` 入口安装即生效（[writing plugins](https://docs.pytest.org/en/stable/how-to/writing_plugins.html#making-your-plugin-installable-by-others)）；也可以在**根目录** `conftest.py` 里写 `pytest_plugins`（写在非根目录的 conftest 里，pytest 4.0 起已不支持，见 [deprecations](https://docs.pytest.org/en/stable/deprecations.html#pytest-plugins-in-non-top-level-conftest-files)） | 普通 Python 模块 import |
+| Playwright Test（TS） | `test.extend` 定义 fixture（[fixtures](https://playwright.dev/docs/test-fixtures#creating-a-fixture)）；`{ scope: 'worker' }` 每个工作进程只建一次（[worker fixtures](https://playwright.dev/docs/test-fixtures#worker-scoped-fixtures)）；几个模块的 fixture 用 `mergeTests` 合并（1.39 起，[文档](https://playwright.dev/docs/test-fixtures#combine-custom-fixtures-from-multiple-modules)） | TS 模块 import；页面对象 |
+| Robot Framework | Suite Setup / Teardown（[文档](https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html#suite-setup-and-teardown)）、Test Setup / Teardown（[文档](https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html#test-setup-and-teardown)） | 关键字放进 resource 文件，用 `Resource` 导入（[resource files](https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html#resource-files)） |
+| Cucumber | Hooks | step definitions 按业务概念组织、跨 feature 共用；只绑在某个 feature 上的步骤被官方列为反模式（[anti-patterns](https://cucumber.io/docs/guides/anti-patterns/#feature-coupled-step-definitions)） |
+
+业务步骤层常见两种写法：
+- 页面对象：把一个页面包成业务化的接口（[Martin Fowler: PageObject](https://martinfowler.com/bliki/PageObject.html)）。
+- Screenplay：按「角色执行任务」组织（[Serenity BDD](https://serenity-bdd.github.io/docs/screenplay/screenplay_fundamentals)）。
+
+demo 用的是最轻的写法：几个函数放在 `steps.py`。
 
 ---
 
 ## 7. 框架和套件分开管理
 
-- **用例写一次、带编号；套件只是编号清单**，可以叠加：`include: [smoke.yaml]` 表示「回归 = 冒烟 + 更多」。
-- `pytest --suite suites/smoke.yaml` 就是「框架 + 冒烟」，换成回归清单就是「框架 + 回归」。
-- 清单里的编号找不到对应代码会直接报错，防止删了用例、套件悄悄变小。
-- **框架单独发版**，遵循语义化版本：不兼容的改动升主版本号（[semver](https://semver.org/)）。
+**原则：**
+- 框架是一个有版本号的包；
+- 套件是数据（用例编号清单）；
+- 用例代码只写一次。
+
+要回归就是「框架 + 回归清单」，要冒烟就是「框架 + 冒烟清单」。
+
+```
+平台（版本中心、调度、看板）
+   │  只认数据：run.json / manifest.json（第 8 节）
+适配层            平台接口变了只改这里
+   │
+套件清单          suites/smoke.yaml、suites/regression.yaml：用例编号清单，可以 include 叠加
+   │
+用例              形式化用例 specs/*.yaml + 用例代码 cases/test_*.py，一条只写一次
+   │
+业务层            公共步骤 steps.py、项目 fixture conftest.py（打开系统、造数据、清数据）
+   │
+框架（单独发版）  evidence_kit：监测点证据、对账、规则检查、套件加载、审阅包
+   │
+Playwright / 浏览器（框架锁定版本）
+```
+
+只能往下依赖：
+- 框架不知道任何具体用例；
+- 用例不碰框架的内部实现；
+- 套件清单里没有代码。
+
+**业界的分层说法**（ISTQB 测试自动化工程师大纲）：
+- 2016 版把通用测试自动化架构（gTAA）分成测试生成、测试定义、测试执行、测试适配四层（[2016 大纲](https://www.istqb.org/wp-content/uploads/2024/11/ISTQB-CT-TAE_Syllabus_v1.0_2016.pdf) §3.1.1）。
+- 2024 年的 v2.0 把这四项改称「能力」，另外给出测试自动化框架（TAF）的三层：测试脚本、业务逻辑、核心库（[v2.0 大纲](https://www.istqb.org/wp-content/uploads/2024/11/ISTQB_CTAL-TAE_Syllabus_v2.0.pdf) §3.1.3）。
+- 对到本仓库：测试脚本是 `cases/`，业务逻辑是 `steps.py` 和项目 fixture，核心库是 `evidence_kit`。
+
+**选「跑哪些用例」的三种做法**：
+
+| 做法 | 例子 | 好处 | 问题 |
+|---|---|---|---|
+| 标签 | pytest `-m smoke`（[markers](https://docs.pytest.org/en/stable/example/markers.html#marking-test-functions-and-selecting-them-for-a-run)）；Playwright 的 `tag` + `--grep @smoke`（`tag` 写法 1.42 起，[文档](https://playwright.dev/docs/test-annotations#tag-tests)）；Cucumber 标签表达式（[文档](https://cucumber.io/docs/cucumber/api/#tag-expressions)） | 写在用例旁边，加起来方便 | 「回归到底含哪些」散落在代码里，不好审；删掉一个标签也没人发现 |
+| 配置分组 | Playwright projects（[文档](https://playwright.dev/docs/test-projects)） | 同一批用例换浏览器、换环境跑 | 适合管「怎么跑」，不适合管「跑哪些」 |
+| **清单文件**（本仓库） | `suites/regression.yaml` | 套件本身是一个能评审、能打版本的文件，平台按清单引用；编号找不到直接报错 | 多维护一个文件 |
+
+结论：用清单定「跑哪些」，标签只做辅助分类（比如按模块）。
+
+**框架单独发版**：
+
+- 框架打成包，套件仓库只装包、在根目录 `conftest.py` 写一行接入：
+  - Python：`pip install evidence-kit==0.1.0`；
+  - TS：npm 包导出 `test.extend` 之后的 `test` 和自定义 reporter。
+- 遵循语义化版本：不兼容的改动升主版本号（[semver](https://semver.org/)）。
 - 套件制品锁定框架版本，用锁文件记录精确版本（[npm lock](https://docs.npmjs.com/cli/v10/configuring-npm/package-lock-json)；Python 的 [PEP 751 `pylock.toml`](https://peps.python.org/pep-0751/) 已于 2025-03 定稿）。
 - 框架自己还要锁定 Playwright 版本：每个 Playwright 版本对应特定的浏览器版本（[browsers](https://playwright.dev/docs/browsers)）。
-- 兼容矩阵没有通行标准，各项目自己维护。
+- 框架的自测（规则检查、对账、审阅包往返）跟框架一起发版，套件仓库不用关心。
+
+**demo 里怎么体现**：
+- `evidence_kit/` 有自己的 `pyproject.toml`（包名 `evidence-kit`）。
+- `pytest --suite suites/smoke.yaml` 是框架 + 冒烟；换成 `regression.yaml` 就是框架 + 回归。回归清单 `include` 了冒烟，再加 6 条。
+- 清单里写了不存在的编号，收集阶段直接报错。
 
 ---
 
@@ -267,7 +334,7 @@
 | 有头和无头混用、换了机器 | 见第 5 节 |
 | 套件、框架、浏览器版本 | 套件清单、锁定框架版本，浏览器版本记进报告 |
 
-**验收**：同一版本连跑三轮回归，`tools/compare_runs.py` 逐个监测点比较结论和截图 sha256，13 个监测点结论全同，13 张截图**逐字节相同**。CI 每次推送都会再跑一轮回归做同样的比对。
+**验收**：同一版本连跑两轮回归（8 条用例），`tools/compare_runs.py` 逐个监测点比较结论和截图 sha256，21 个监测点结论全同，21 张截图**逐字节相同**。CI 每次推送都会再跑一轮回归做同样的比对。
 
 ### 反复执行
 
@@ -309,66 +376,106 @@
 
 **demo 里的实现**（平台里照搬规则即可）：
 
-**审核粒度：以整条用例为单位，有问题时再落到监测点。**
+**审核粒度：以整条用例为单位，有问题时落到监测点。**
 
-- 评审人点「整条通过」就完成这条用例。
-- 点「不通过」时，必须勾出有问题的监测点，每个都写原因（这就是返工项）；没勾的视为通过。
+- 每条用例只有两个按钮：**通过 / 不通过**。不通过时勾出有问题的监测点、写原因；截图旁边和页面底部都能勾，改的是同一份数据。没勾的视为通过。
+- 结论点了就记下，**不用逐条保存，也不用逐条写名字**。
 - 审核看的是「监测点找得对不对、判定合不合理」，和运行通过与否无关：运行失败的用例，审核可以是「通过」（失败成立，证据正确）。
+- 审核人只在最后签一次：
+  1. 总览点「完成审核」，看到通过 / 不通过 / 还没审的数量；
+  2. 填名字，点「签名并保存」。
+  
+  有「选了不通过但没写原因」的用例时不让保存。
 - 记录仍按监测点存，键是「用例 + 监测点 + 截图 sha256」。返工后只有改动过的截图需要重审，其余沿用。
 
 **流转：一个文件发出去，一个文件收回来。**
 
 ```
-出报告（每轮一个审阅包）──发给评审人──▶ 下载后双击打开，离线审核
-       ▲                                       │ 点「保存审核结果」→ 得到新文件（审核写在文件里）
-       │                                       ▼
-带 --reviews 重新出报告 ◀── 合并进存档 ◀── 你跑 reviews 命令：列出审核不通过 / 运行未通过 / 没审完
+出报告（一轮一个审阅包）──发给评审人──▶ 下载后用浏览器打开，逐条点「通过 / 不通过」
+       ▲                                         │ 全部审完「完成审核」：签一次名，下载新文件
+       │                                         ▼        （审核结论和签名写在新文件里）
+带 --reviews 重新出报告 ◀── 合并进存档 ◀── 你收到后：双击直接看，或者跑 reviews 命令批量收
 ```
 
-- 审阅包是单个 HTML 文件，图片内嵌，不依赖网络和服务器。
-- 审了一半关掉不会丢：浏览器会留草稿，下次打开自动恢复；有没保存的修改时关页面会提醒。
-- 回收：`python -m evidence_kit.reviews 收到的/*.html --save reviews.json`，输出示例：
+**「多级页面」又要「能保存结果」，技术上怎么做**：
+
+| 难点 | 做法 | 依据 |
+|---|---|---|
+| 多级页面又要是一个文件 | 不是几个 HTML 互相嵌套，而是一个 HTML 里放「总览」和每条用例的视图，用地址里的 `#编号` 切换。浏览器的前进后退照常能用 | — |
+| 图片要跟着文件走 | 截图转成 base64 放在文件里，每张只放一份；进到哪条用例，才把那几张放到页面上 | — |
+| 浏览器不能改写自己打开的本地文件 | 「保存」就是生成一个新文件：<br>1. 页面加载时，脚本留一份原始 HTML；<br>2. 保存时只替换其中的审核数据块；<br>3. 用 Blob + `<a download>` 下载。<br>单文件 HTML 应用 TiddlyWiki 的默认保存方式也是「下载一份新副本」 | MDN [`download`](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/a#download)、[`createObjectURL`](https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static)；[TiddlyWiki: Saving](https://tiddlywiki.com/#Saving) |
+| 想直接覆盖原文件 | File System Access API 的 `showSaveFilePicker` 能做到，但只有 Chrome / Edge 支持，Firefox、Safari 不支持，第一次还要用户自己选文件。所以默认用下载 | [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/showSaveFilePicker)、[caniuse](https://caniuse.com/native-filesystem-api) |
+| 审到一半关掉 | 草稿存在浏览器的 localStorage 里，下次用同一个浏览器打开会自动接着审。本地文件的 localStorage 各浏览器行为不同，Chrome 里所有本地文件共用一份。所以草稿的键带上「这一轮的编号 + 是否已签名」，几个审阅包互不干扰 | [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage#description)、[Eric Lawrence](https://textslashplain.com/2019/10/09/navigating-to-file-urls/) |
+| 换电脑接着审 | 草稿不跟着走。先「完成审核」保存一份（没审完也能保存），到另一台电脑打开这份接着审 | — |
+| 收回来要能被程序读 | 审核结论是文件里一段 JSON（`<script type="application/json" id="ek-reviews">`），回收命令直接解析 | — |
+
+**收回来怎么看**：
+
+- 双击发回的文件：总览顶部写着「已签名：谁 · 什么时候」，筛「审核不通过」「运行未通过」就是要处理的。
+- 一次收好几份、要存档时用命令：`python -m evidence_kit.reviews 收到的/*.html --save reviews.json`。下面是 demo 实际输出：
 
 ```
-【冒烟 · 注入缺陷：保存提示文案错（应失败）】审核人：测试员A
-审核不通过，需要返工（1 条）
+【回归 · 注入缺陷：保存提示文案错、点用例名不跳转（应失败）】审核人：测试员A（2026-11-28 12:14:46 签名）
+审核不通过，需要返工（2 条）
   TC-001  新建用例并保存
       2.1 提示「已保存：新建-冒烟」
          原因：失败成立，但框住的是整个提示区，应只框提示文字
-运行未通过（1 条）
+  TC-005  点用例名进入详情
+      1.1 地址跳转到 #/case/101
+         原因：失败成立；但框的是详情区，详情区本来就隐藏，应改成框用例名链接
+运行未通过（2 条）
   TC-001  新建用例并保存  运行失败，人工审核：审核不通过
-还没审完（0 条）
+  TC-005  点用例名进入详情  运行失败，人工审核：审核不通过
+还没审（1 条）
+  TC-008  搜索不存在的用例名
 ```
 
 - 下次出报告带上 `--reviews reviews.json`：截图哈希一致的审核沿用，变了的显示「需重审」，并写明原审核人和时间。
-- **文件大小**：截图内嵌后每张大约 70KB（demo 实测：5 条用例、13 张截图共 0.9MB）。按小批量出包（比如每 20 条一个），每个包几 MB。
-- **为什么用 HTML 不用 Excel**：要保住「原文 → 步骤 → 监测点 → 代码 → 截图」的分层对照和看大图，HTML 更合适。如果组里习惯用 Excel，可以把审核栏导出成表格，规则不变。
-- **接入平台**：平台有自己的看板时，「保存审核结果」换成调用平台接口，「回收」换成查库，规则不变。审阅包仍然可以用作离线快照。
-- **自测**：`tests/test_review_binding.py` 覆盖哈希绑定（沿用、需重审、从未审过）；`tests/test_review_package.py` 覆盖往返（生成 → 保存 → 回收 → 带存档重出报告后审核沿用）。
+- **文件大小**：每张截图只嵌一份。demo 实测：8 条用例、21 张截图，审阅包 0.8 MB。大小和截图张数成正比；真实软件的截图更大，一轮几百条时可以按模块拆成几个包。
+- **为什么用 HTML 不用 Excel**：要保住「原文 → 代码 → 截图」的逐条对照和看大图，HTML 更合适。如果组里习惯用 Excel，可以把审核栏导出成表格，规则不变。
+- **接入平台**：平台有自己的看板时，「签名并保存」换成调用平台接口，「回收」换成查库，规则不变。审阅包仍然可以用作离线快照。
+- **自测**：
+  - `tests/test_review_binding.py` 覆盖哈希绑定（沿用、需重审、从未审过）；
+  - `tests/test_review_package.py` 覆盖往返（生成 → 签名保存 → 回收 → 带存档重出报告后审核沿用）和代码切分。
 
 ---
 
-## 11. 报告怎么呈现：图文对应、少而精
+## 11. 报告怎么呈现：文字 → 代码 → 截图逐条对应
 
-**原则：每一层只回答这一层的问题，框架已经保证的东西不再显示。** 比如「截图数 = 监测点数」由框架强制，对不上用例直接判失败，所以报告里不再列截图数。
+**原则：**
+- 评审人要能一行一行地对上：原文说了什么 → 翻成了什么 → 代码查了什么 → 截图拍到了什么。
+- 框架已经保证的东西不再显示。比如「截图数 = 监测点数」由框架强制，对不上用例直接判失败，报告里就不再列截图数。
+- 界面固定浅色。
 
 一份审阅包（单个 HTML）里分两层：
 
-**总览**只回答「哪些跑过了，哪些审过了」：
+**总览**只回答「审到哪了，哪些要处理」：
 
-- 统计块：用例、运行通过、运行未通过、审核通过、审核不通过、待审核。
-- 每条用例一行，列有编号、标题、运行结果、人工审核、耗时。审核不通过的那一行会直接写出是哪个监测点、什么原因。
-- 可以按「运行未通过 / 待审核 / 审核不通过」筛选；顶部是一段三句话的「怎么审」说明。
+- 审核进度条和「开始审核 / 接着审」按钮，直接跳到下一条没审的。
+- 统计块：用例、运行通过、运行未通过、审核通过、审核不通过、还没审。
+- 每条用例一行：编号、标题、运行结果、人工审核、耗时。审核不通过的那一行直接写出是哪个监测点、什么原因。
+- 可以按「运行未通过 / 还没审 / 审核不通过」筛选，按编号或标题搜索。
 
-**用例**，按从上到下的顺序：
+**用例**：从上往下的顺序就是评审的顺序，结论放在最后。
 
-1. 人工审核区：「整条通过」或「不通过」（勾监测点、写原因）。
-2. **对应关系表**：原文条目 → 翻译后的步骤 → 监测点（预期）→ 代码行 → 截图，一行对一行。没跑到的监测点写明「未执行，无截图」。
-3. 原文全文和翻译后的前提条件，并排展示。
-4. 步骤与证据：每个监测点左边是「预期 / 判定 / 实际」和这一点的审核状态，右边是截图。代码行、截图哈希这类追溯信息默认折叠。
-5. 用例代码（可展开），监测点所在的行已标出。
+1. 头部：编号、标题、运行结果、人工审核状态、被测版本。运行失败时，原始报错在这里出现一次。
+2. **原始用例（原文）**：每个编号条目后面标「→ 步骤 n」，点了跳到那一步；旁边是翻译后的前提条件和负责建立它的 fixture。
+3. **文字 → 代码 → 截图**：三列对齐。
+   - 步骤行：翻译后的操作和它来自原文哪一条 | 这一步实际执行的操作语句。
+   - 监测点行：
+     - 左列：预期。
+     - 中列：实际执行的那条检查语句（带行号），下面是判定和实际。
+     - 右列：这条语句截的图，图下面可以直接勾「这个监测点有问题」。
+   - 没跑到的监测点照样占一行，写明「未执行，没有截图」。
+4. 整个用例函数（默认折叠），监测点所在的行已标出。
+5. **人工审核**：通过 / 不通过，然后「下一条未审」。
 
-点图放大后，大图和文字一起显示：← → 切换，N 把这一张标记为有问题，Esc 关闭。顶部固定「上一条 / 返回总览 / 下一条 / 保存审核结果」，返回总览时会定位回原来那一行。
+中间那列代码不是人工贴的，也不经过 AI：
+- 框架在收集阶段记下每个监测点所在的行号；
+- 报告生成时，用 Python 语法树把那条语句完整取出来，多行调用也是整条；
+- 上一个检查和这一步第一个检查之间的语句，就是这一步的操作。
+
+点图放大后，大图旁边同时显示步骤、预期、检查代码、判定和实际：← → 切换，N 把这一张标记为有问题，Esc 关闭。
 
 **说明文字没有歧义的做法**：每张图旁边固定三行，都不让 AI 自由发挥。
 
@@ -378,7 +485,7 @@
 | 判定 | 代码按断言类型生成，句式固定 | 文字等于「已保存：新建-冒烟」 |
 | 实际 | 代码从页面上读出来 | 「保存失败，请重试」 |
 
-图上只有框和「编号 ✔/✘」；原始的英文报错只在用例顶部出现一次。
+图上只有框和「编号 ✔/✘」。
 
 ---
 
@@ -410,10 +517,10 @@ pytest --suite suites/smoke.yaml --evidence-dir out/smoke           # 框架 + �
 pytest --suite suites/regression.yaml --evidence-dir out/regression # 框架 + 回归
 pytest --suite suites/regression.yaml --evidence-dir out/again
 python tools/compare_runs.py out/regression out/again              # 同一版本两轮比对
-pytest --suite suites/smoke.yaml --app-bug wrong_text --evidence-dir out/bug        # 注入缺陷，应失败
+pytest --suite suites/regression.yaml --app-bug wrong_text,no_nav --evidence-dir out/bug  # 注入缺陷，应失败
 pytest --suite suites/smoke.yaml --app-bug new_version                              # 未确认版本，整轮中止
-python -m evidence_kit.report out/smoke out/regression out/bug -o site             # 每轮生成一个审阅包
-python -m evidence_kit.reviews 收到的/*.html --save reviews.json                    # 回收评审人发回的审阅包
+python -m evidence_kit.report out/regression out/bug -o site                      # 每轮生成一个审阅包
+python -m evidence_kit.reviews 收到的/*.html --save reviews.json                    # 回收签名保存后发回的审阅包
 python -m evidence_kit.report out/regression -o site --reviews reviews.json       # 带上存档审核重新出报告
 python tools/naive_repro.py                                         # 复现常见截图问题
 ```
@@ -423,7 +530,7 @@ demo/
   evidence_kit/        框架（单独发版）：evidence 监测点证据、plugin 插件、lint 静态检查、
                        report 审阅包、reviews 回收审核
   specs/               形式化用例 + 前提条件词表
-  suites/              套件清单（冒烟、回归）
+  suites/              套件清单（冒烟 2 条；回归 = 冒烟 + 6 条）
   cases/               用例代码 + 项目级 fixture + 公共步骤
   demo_app/            演示用被测系统（可注入缺陷）
   versions.lock.yaml   已确认的被测版本

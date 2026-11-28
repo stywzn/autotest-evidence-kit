@@ -1,4 +1,4 @@
 # 回归套件 = 冒烟 + 更多。用例代码只写一次，套件只是清单的组合。
 name: 回归
 include: [smoke.yaml]
-cases: [TC-002, TC-004, TC-005]
+cases: [TC-002, TC-004, TC-005, TC-006, TC-007, TC-008]

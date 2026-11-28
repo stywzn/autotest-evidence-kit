@@ -5,7 +5,7 @@
 <!--
   演示用被测系统，故意放进了截图容易出错的情况：
   吸顶头部、首屏以下的表单、延迟出现并淡入的提示、延迟加载的列表、模态确认框、地址跳转。
-  ?bug=xxx 注入缺陷，用来证明用例真能发现问题：
+  ?bug=xxx 注入缺陷（逗号分隔可注入多个），用来证明用例真能发现问题：
     wrong_text 保存提示文案错   no_row 保存后列表不出现   slow 列表 8 秒才加载
     no_nav 点用例名不跳转详情   new_version 版本号变成未确认的版本
 -->
@@ -46,6 +46,7 @@
       <thead><tr><th>编号</th><th>名称</th><th>优先级</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
+    <p id="nomatch" hidden>没有匹配的用例</p>
   </section>
   <section id="detail">
     <h2>用例详情</h2>
@@ -57,8 +58,9 @@
   <button id="confirm-yes">确认删除</button> <button id="confirm-no">取消</button>
 </dialog>
 <script>
-const bug = new URLSearchParams(location.search).get('bug');
-window.APP_VERSION = bug === 'new_version' ? '1.5.0-T3' : '1.4.2';
+const bugs = new Set((new URLSearchParams(location.search).get('bug') || '').split(','));  // 可同时注入多个：?bug=a,b
+const bug = name => bugs.has(name);
+window.APP_VERSION = bug('new_version') ? '1.5.0-T3' : '1.4.2';
 window.__db = [
   {id: 101, name: '登录-正确密码', priority: 'P0'},
   {id: 102, name: '登录-错误密码', priority: 'P1'},
@@ -68,22 +70,31 @@ let nextId = 104;
 const $ = s => document.querySelector(s);
 $('#ver').textContent = 'v' + APP_VERSION;
 
+let loaded = false;
 function render() {
+  if (!loaded) return;  // 列表加载完之前不渲染：搜索词在加载完成后统一生效
   const q = $('#search').value.trim();
-  $('#cases tbody').innerHTML = __db.filter(c => !q || c.name.includes(q)).map(c =>
+  const rows = __db.filter(c => !q || c.name.includes(q));
+  $('#nomatch').hidden = rows.length > 0;
+  $('#cases tbody').innerHTML = rows.map(c =>
     `<tr data-id="${c.id}"><td>${c.id}</td><td><a class="open" href="#" data-id="${c.id}">${c.name}</a></td>` +
     `<td>${c.priority}</td><td><button class="del" data-id="${c.id}">删除</button></td></tr>`).join('');
 }
-setTimeout(() => { $('#loading').hidden = true; $('#cases').hidden = false; render(); },
-           bug === 'slow' ? 8000 : 600);
+setTimeout(() => { loaded = true; $('#loading').hidden = true; $('#cases').hidden = false; render(); },
+           bug('slow') ? 8000 : 600);
 $('#search').addEventListener('input', render);
 
 $('#save').onclick = () => {
   const name = $('#name').value.trim();
   setTimeout(() => {
-    if (bug !== 'no_row') __db.push({id: nextId++, name, priority: $('#priority').value});
+    if (!name) {  // 用例名为空：不保存，给出提示
+      $('#toast').textContent = '用例名不能为空';
+      $('#toast').classList.add('show');
+      return;
+    }
+    if (!bug('no_row')) __db.push({id: nextId++, name, priority: $('#priority').value});
     render();
-    $('#toast').textContent = bug === 'wrong_text' ? '保存失败，请重试' : `已保存：${name}`;
+    $('#toast').textContent = bug('wrong_text') ? '保存失败，请重试' : `已保存：${name}`;
     $('#toast').classList.add('show');
   }, 400);
 };
@@ -99,7 +110,7 @@ $('#cases').addEventListener('click', e => {
   const open = e.target.closest('.open');
   if (open) {
     e.preventDefault();
-    if (bug !== 'no_nav') location.hash = '/case/' + open.dataset.id;
+    if (!bug('no_nav')) location.hash = '/case/' + open.dataset.id;
   }
 });
 window.addEventListener('hashchange', () => {

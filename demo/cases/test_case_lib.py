@@ -56,3 +56,34 @@ def test_open_detail(app, ev):
     app.get_by_role("link", name="登录-正确密码").click()
     ev.check_url("1.1", app, re.compile(r"#/case/101$"), focus=app.locator("#detail"))
     ev.check("1.2", app.locator("#detail-name"), text="登录-正确密码")
+
+
+@pytest.mark.case("TC-006")
+def test_cancel_delete(app, ev, seeded_case):
+    case_row(app, seeded_case).get_by_role("button", name="删除").click()
+    ev.check("1.1", app.locator("#confirm"), visible=True)
+
+    app.get_by_role("button", name="取消").click()
+    ev.check("2.1", app.locator("#confirm"), visible=False, focus=app.locator("#cases"))
+    ev.check("2.2", case_row(app, seeded_case), visible=True)
+
+    ev.check_data("3.1", "用例库查询结果", query_case_lib(app),
+                  lambda c: c["name"] == seeded_case)
+
+
+@pytest.mark.case("TC-007")
+def test_empty_name(app, ev):
+    app.get_by_role("button", name="保存").click()
+    ev.check("1.1", app.get_by_role("status"), text="用例名不能为空")
+
+    ev.check_data("2.1", "用例库查询结果", query_case_lib(app),
+                  lambda c: True, count=3)  # 全部行数仍是 3：多存了一条就会失败
+
+
+@pytest.mark.case("TC-008")
+def test_search_no_match(app, ev):
+    app.get_by_label("搜索").fill("不存在的用例")
+    # 先等「没有匹配」的提示：它只在列表加载完之后出现。
+    # 反过来先查「0 行」会在列表还没加载时就误判通过（加载中表格本来就是空的）。
+    ev.check("1.1", app.locator("#nomatch"), text="没有匹配的用例")
+    ev.check("1.2", app.locator("#cases tbody tr"), count=0, focus=app.locator("#list"))
