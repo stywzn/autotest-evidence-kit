@@ -74,11 +74,13 @@ h3{font-size:12.5px;color:var(--muted);margin:12px 0 4px;font-weight:600}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
 .tile b{display:block;font-size:22px;line-height:1.25} .tile span{color:var(--muted);font-size:12.5px}
 .tile.pass b{color:var(--pass)} .tile.fail b{color:var(--fail)} .tile.warn b{color:var(--warn)} .tile.pending b{color:var(--pend)}
-.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:20px 0 10px}
-.toolbar input{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:4px 10px;min-width:200px}
-.seg{display:inline-flex} .seg button{border:1px solid var(--line);background:var(--card);padding:4px 12px;cursor:pointer;font-size:13px;margin-left:-1px}
-.seg button:first-child{border-radius:6px 0 0 6px;margin-left:0} .seg button:last-child{border-radius:0 6px 6px 0}
-.seg button.on{background:var(--text);color:#fff;border-color:var(--text)} .seg button b{margin-left:3px;font-weight:600}
+.stats{display:flex;gap:4px 6px;align-items:center;flex-wrap:wrap;margin:18px 0 10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 8px;box-shadow:var(--shadow)}
+.stats .st{display:inline-flex;align-items:baseline;gap:5px;border:1px solid transparent;background:none;border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;color:var(--muted)}
+.stats .st:hover{background:var(--soft)} .stats .st.on{background:var(--soft);border-color:var(--line);color:var(--text)}
+.stats .st b{font-size:17px;color:var(--text)} .stats .st b.pass{color:var(--pass)} .stats .st b.fail{color:var(--fail)}
+.stats .st b.warn{color:var(--warn)} .stats .st b.pending{color:var(--pend)}
+.stats .grp{font-size:12px;font-weight:600;color:var(--muted);margin-left:10px;padding-left:12px;border-left:1px solid var(--line)}
+.stats input{margin-left:auto;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:4px 10px;min-width:200px}
 .tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
 table{border-collapse:collapse;width:100%}
 th,td{border-bottom:1px solid var(--line2);padding:10px 14px;text-align:left;vertical-align:middle}
@@ -272,6 +274,7 @@ function render() {
   const n = counts();
   document.getElementById('c-todo').textContent = n.todo;
   document.getElementById('c-rvbad').textContent = n.fail;
+  document.getElementById('c-rvpass').textContent = n.pass;
   document.querySelectorAll('.pdone').forEach(e => e.textContent = n.pass + n.fail);
   document.querySelectorAll('.ptotal').forEach(e => e.textContent = n.total);
   const nx = nextTodo(null), go = document.getElementById('goTodo');
@@ -340,16 +343,17 @@ function applyFilter() {
   let shown = 0;
   document.querySelectorAll('.overview tbody tr').forEach(tr => {
     const run = tr.dataset.run, rv = tr.dataset.rv;
-    const hit = mode === 'all' || (mode === 'runbad' && run !== 'pass' && run !== 'pending') ||
+    const hit = mode === 'all' || (mode === 'runok' && run === 'pass') || (mode === 'runbad' && run !== 'pass' && run !== 'pending') ||
       (mode === 'pending' && run === 'pending') || (mode === 'todo' && (rv === 'skip' || rv === 'warn')) ||
-      (mode === 'rvbad' && rv === 'fail');
+      (mode === 'rvbad' && rv === 'fail') || (mode === 'rvpass' && rv === 'pass');
     tr.hidden = !hit || (q && !tr.textContent.toLowerCase().includes(q));
     if (!tr.hidden) shown++;
   });
   document.getElementById('empty').hidden = shown > 0;
 }
-document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
-  mode = b.dataset.f; document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); applyFilter();
+document.querySelectorAll('.stats .st').forEach(b => b.onclick = () => {
+  mode = b.classList.contains('on') && b.dataset.f !== 'all' ? 'all' : b.dataset.f;   // 再点一次取消筛选
+  document.querySelectorAll('.stats .st').forEach(x => x.classList.toggle('on', x.dataset.f === mode)); applyFilter();
 });
 document.getElementById('q').oninput = e => { q = e.target.value.trim().toLowerCase(); applyFilter(); };
 document.querySelectorAll('.overview tbody tr').forEach(tr => tr.onclick = e => {
@@ -468,10 +472,22 @@ PROGRESS = '<span class="prog">已审 <b class="pdone">0</b> / <span class="ptot
 # ---------------- 总览 ----------------
 
 def overview_view(run: dict) -> str:
-    """一级页面只给状态，不给细节：失败在哪、为什么不通过，都在二级页面里。统计数字并进筛选按钮。"""
+    """一级页面只给状态，不给细节：失败在哪、为什么不通过，都在二级页面里。
+    7 个统计数字排成一行，点数字就是筛选。"""
     cases = run["cases"]
     pending = sum(c["outcome"] == "未转化" for c in cases)
-    run_bad = sum(c["outcome"] not in ("通过", "未转化") for c in cases)
+    run_ok = sum(c["outcome"] == "通过" for c in cases)
+    run_bad = len(cases) - pending - run_ok
+
+    def stat(f, n, label, cls="", nid=""):
+        return (f'<button class="st{" on" if f == "all" else ""}" data-f="{f}">'
+                f'<b class="{cls}"{f" id={nid}" if nid else ""}>{n}</b>{label}</button>')
+    stats = ('<div class="stats">' + stat("all", len(cases), "用例")
+             + '<span class="grp">运行</span>' + stat("runok", run_ok, "通过", "pass")
+             + stat("runbad", run_bad, "未通过", "fail") + stat("pending", pending, "未转化", "pending")
+             + '<span class="grp">审核</span>' + stat("rvpass", 0, "通过", "pass", "c-rvpass")
+             + stat("rvbad", 0, "不通过", "fail", "c-rvbad") + stat("todo", 0, "未审", "warn", "c-todo")
+             + '<input id="q" placeholder="搜索编号或标题"></div>')
     rows = []
     for i, c in enumerate(cases, 1):
         took = "—" if c["outcome"] == "未转化" else "%.1fs" % c.get("duration", 0)
@@ -488,10 +504,7 @@ def overview_view(run: dict) -> str:
             f'<button class="btn" id="finishBtn">完成审核</button></div></div></header>'
             f'<main class="wrap"><h1>{E(run["title"])}</h1><div class="meta">{"".join(meta)}</div>'
             f'<div class="callout warn" id="nokeep" hidden>浏览器不能保存草稿，关页面前先完成审核。</div>'
-            f'<div class="toolbar"><div class="seg"><button class="on" data-f="all">全部 <b>{len(cases)}</b></button>'
-            f'<button data-f="runbad">运行未通过 <b>{run_bad}</b></button><button data-f="pending">未转化 <b>{pending}</b></button>'
-            f'<button data-f="todo">未审 <b id="c-todo">0</b></button><button data-f="rvbad">审核不通过 <b id="c-rvbad">0</b></button></div>'
-            f'<input id="q" placeholder="搜索编号或标题"></div>'
+            f'{stats}'
             f'<div class="tablewrap"><table class="overview"><thead><tr><th>#</th><th>编号</th><th>标题</th><th>运行结果</th>'
             f'<th>人工审核</th><th>耗时</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
             f'<div class="empty" id="empty" hidden>无</div></div></main></section>')
