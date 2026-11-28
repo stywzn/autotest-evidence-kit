@@ -9,7 +9,7 @@
 - 同一个软件反复跑，报告完全一样；
 - 评审有据可查，返工能跟踪，审核通过后的责任边界清楚。
 
-这个仓库以**方法论**为主：每个卡点写清现象、根因、解法、业界做法（附出处）和验收办法。`demo/` 是一个能跑的验证（pytest + Playwright），用来证明这些方法可行。方法不绑定语言，TypeScript 的 `@playwright/test` 对应做法见文末。
+这个仓库以**方法论**为主：每个卡点写清现象、根因、解法、业界做法（附出处）和验收办法。`demo/` 是一个能跑的验证（pytest + Playwright），用来证明这些方法可行。方法不绑定语言：`ts/` 是同一套框架的 TypeScript 版（`@playwright/test`），和 Python 版共用同一批形式化用例，见文末。公司用 GitLab 的话，CI 照仓库根目录的 [`.gitlab-ci.yml`](.gitlab-ci.yml)。
 
 调研时间：2026-11。版本相关的结论都标了出处。
 
@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | 原文 → 形式化用例 | 漏翻一条；凭空多出一条；隐含前提没写出来 | 每一步写明来自原文第几条（`from`），原文每条都必须被覆盖，引用必须存在；前提只能用词表里登记过的说法 | 收集阶段，还没运行 | 规则自测 2 个场景 |
 | 形式化用例 → 代码 | 少写、多写、重复写一个检查；绕开框架自己断言或截图；前提对应的 fixture 没用上；自己去查没约定过的「库」 | 用语法树静态对账：每个监测点编号在代码里恰好一次 `ev.check`，编号必须是字面量；禁止裸 assert、自己截图、skip、固定等待；数据核对只能用登记过的数据源 | 收集阶段，还没运行 | 规则自测 7 个场景 |
-| 代码 → 截图 | 断言了没截图；一个监测点截了两张；图上没重点；框画歪了 | 断言、高亮、截图是同一个调用，失败时也先截图再报错；同一编号截第二张直接报错；每张图用像素检查框是不是画在元素上 | 运行时 | 4 个常见截图问题能复现、能修好 |
+| 代码 → 截图 | 断言了没截图；一个监测点截了两张；图上没重点；框画歪了；判定通过了，截图里却看不到预期的东西 | 断言、高亮、截图是同一个调用，失败时也先截图再报错；同一编号截第二张直接报错；每张图用像素检查框是不是画在元素上；文字类判定先要求元素看得见，框不了元素的横幅不算合格 | 运行时 | 4 个常见截图问题能复现、能修好；Python 和 TS 两版 21 个监测点都框在元素上 |
 | 截图一张不少 | 前面失败，后面的监测点没跑到；两个监测点之间卡住 | 收尾对账：<br>1. 声明的监测点 = 有截图的 + 标「未执行」的；<br>2. 磁盘上的图 = 记录里的图；<br>3. 对不上就判「证据不完整」（算失败）；<br>4. 两个监测点之间出错，给下一个监测点补一张红图，写明卡在哪 | 每条用例结束 | 报告里每个监测点都占一行，没图的写「未执行」，不会空着 |
 | 检查真能发现问题 | 定位到了错的元素、断言写弱了，用例永远通过 | 注入缺陷，用例必须失败 | CI 每次推送 | 注入 2 个缺陷，对应的 2 条用例都失败 |
 | 框的地方、判定对不对 | 机器查不出意图 | 人工审核：每条用例看「原文 → 检测步骤」和每个预期的截图，给通过 / 不通过。结论绑定这条用例全部截图的 sha256，截图变了自动作废 | 每轮运行后 | 审阅包 |
@@ -303,7 +303,8 @@ demo 里 TC-001、TC-004、TC-006、TC-007 的最后一步就是数据库核对�
 
 1. **截图人工核对**：每张图都框出了检查对象，旁边写着预期，验证者一眼就能看出框的是不是该框的东西。
 2. **优先断言内容，少用「可见」**：只检查「可见」的监测点，框错元素也能通过。文字、数值、数量，或者用结构断言 `to_match_aria_snapshot`（1.49）比对无障碍树（[aria snapshots](https://playwright.dev/docs/aria-snapshots)），都更难蒙混过关。
-3. **注入缺陷，用例必须失败**：让被测系统故意出错，对应的监测点必须变红。这就是变异测试的思路（Meta ACH 用的也是它）。demo 用 `--app-bug` 注入缺陷，CI 里如果「注入缺陷后用例全过」，整条流水线失败。涉及硬件的系统，可以用模拟器或数字孪生模拟故障状态来做同样的事。
+3. **看不见的文字也会判通过**：Playwright 的「文字等于」判定不管元素可不可见，隐藏着的文字也算对。demo 的 TC-008 原来就是这样假通过的：列表还没加载完，「没有匹配的用例」这段文字已经在页面里、只是隐藏着，判定直接过了；截图框不了看不见的元素，退成了横幅，而框架当时把横幅当成合格标注。移植 TypeScript 版、逐张对比两边截图时才发现。现在两版都改了：文字、包含、输入值这三种判定先要求元素看得见；本该框元素却退成横幅的，收尾对账判「证据不完整」。
+4. **注入缺陷，用例必须失败**：让被测系统故意出错，对应的监测点必须变红。这就是变异测试的思路（Meta ACH 用的也是它）。demo 用 `--app-bug` 注入缺陷，CI 里如果「注入缺陷后用例全过」，整条流水线失败。涉及硬件的系统，可以用模拟器或数字孪生模拟故障状态来做同样的事。
 
 ---
 
@@ -458,6 +459,18 @@ Playwright / 浏览器（框架锁定版本）
 - 删不掉：在 GitHub 上，改写历史也不会释放 LFS 存储，要删只能删掉整个仓库重建（[文档](https://docs.github.com/en/repositories/working-with-files/managing-large-files/removing-files-from-git-large-file-storage)）；`git lfs prune` 只清本地副本（[文档](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-prune.adoc)）。而每轮的证据是要定期过期清理的。
 - 适合放进 git（或 LFS）的是**基线截图**：量小、要评审、跟着代码一起变。Playwright 官方也建议把截图比对的基线目录提交到版本库、评审它的变化（[文档](https://playwright.dev/docs/test-snapshots)）。
 - 所以：每轮的截图和审阅包放平台存储或对象存储，按 sha256 去重、设保留期；某个确认版本审核通过的那一套证据，如果要长期留档，再单独归档。
+
+**用 GitLab 时**（下面都核对过 GitLab 官方文档）：
+
+| 东西 | 放哪 | 要注意的 |
+|---|---|---|
+| 框架、用例、形式化用例、套件清单 | git 仓库 | — |
+| 每轮的截图、`run.json` / `manifest.json`、审阅包 | CI 作业产物（artifacts），用 `expire_in` 设保留期 | 自管 GitLab 默认保留 30 天，管理员可以改；每个分支最新一次流水线的产物默认一直保留（[artifacts](https://docs.gitlab.com/ci/jobs/job_artifacts/)、[默认保留期](https://docs.gitlab.com/administration/settings/continuous_integration/#set-default-artifacts-expiration)）。单个产物包默认上限 100 MB，管理员可以调（[上限](https://docs.gitlab.com/administration/cicd/limits/#maximum-artifacts-size)）：一轮 200 条会超，要么调大，要么按批拆作业 |
+| 审阅包给大家在线看 | GitLab Pages（作业里写 `pages:` 关键字，发布 `public` 目录） | 自管 GitLab 要管理员先开启 Pages；私有项目可以设成只有项目成员能看，这也要管理员打开访问控制（[Pages](https://docs.gitlab.com/ci/yaml/#pages)、[访问控制](https://docs.gitlab.com/user/project/pages/pages_access_control/)） |
+| 框架本身（TS 包 / Python 包） | GitLab 包仓库（npm / PyPI） | CI 里用 `CI_JOB_TOKEN` 发布；套件仓库装固定版本（[npm](https://docs.gitlab.com/user/packages/npm_registry/)、[PyPI](https://docs.gitlab.com/user/packages/pypi_repository/)） |
+| 基线截图（如果用截图比对） | git（量大就用 LFS） | LFS 对象算进项目存储大小（[文档](https://docs.gitlab.com/user/project/repository/repository_size/#size-calculation)）。改写历史后要用「清理仓库」上传 `git filter-repo` 生成的 commit-map，才会解除没用的 LFS 对象；「从历史里清除文件」不影响 LFS（[文档](https://docs.gitlab.com/user/project/repository/repository_size/)） |
+
+仓库根目录的 [`.gitlab-ci.yml`](.gitlab-ci.yml) 就是按这张表写的：证据是作业产物、保留 30 天，审阅包发布到 Pages，按 `--per 20` 分包。
 - 审核记录里存的是截图的 sha256，用它就能从存储里取回审核时看的那张图。
 
 套件按制品上传：把套件清单、形式化用例、用例代码、锁定的框架版本、已确认的被测版本打成一个包，平台按版本引用。
@@ -642,36 +655,50 @@ Playwright / 浏览器（框架锁定版本）
 
 ---
 
-## TypeScript（`@playwright/test`）对应做法
+## TypeScript 版（`ts/` 目录，`@playwright/test`）
 
-**截图和标重点必须是代码工具，不是 AI 现画，也不是人手截。** 本仓库里这个工具就是 `ev.check`（[`demo/evidence_kit/evidence.py`](demo/evidence_kit/evidence.py)）：断言、画框、截图、校验框的位置，一次调用全做完。平台上的用例是 TypeScript，就照下面的约定在 TS 里实现一个 `checkpoint()`，用例只准用它。
+公司平台上的用例是 TypeScript，所以框架有一份 TS 实现，和 Python 版**共用同一份形式化用例、套件清单、被测系统和版本锁**，规则一条不少，输出的证据格式也一样。审阅包、回收、导出给 AI，都直接用 Python 版的工具，不用再写一遍。
 
-`checkpoint(id, locator, 判定)` 一次调用要依次做完：
+**截图和标重点是代码工具做的，不是 AI 现画，也不是人手截。** 用例里只准用 `ev.check` 这类调用，一次调用做完断言、画框、截图、校验框的位置。
 
-1. 检查编号：必须是这条用例形式化描述里有的监测点，并且还没截过图。否则直接报错。
-2. 断言：用 `expect(locator)` 的自动等待做判定。判定只能有一个（可见 / 文字等于 / 包含 / 输入值 / 数量）。
-3. 不管断言成功还是失败，都继续往下截图，截完再把失败抛出去。
-4. 等页面稳定：滚动到元素居中（`scrollIntoView({block: 'center'})`）、等字体加载完（`document.fonts.ready`）。
-5. 画框：给被断言的元素加 outline 和「编号 ✔/✘」小标签，颜色分通过 / 失败；框的是预期里的对象，不是刚点过的按钮。
-6. 截图：只截视口，`page.screenshot({ scale: 'css', animations: 'disabled', caret: 'hide' })`。
-7. 校验：
-   - 用 `elementFromPoint` 查元素有没有被别的东西盖住；
-   - 在截图像素里找框，找不到就改用顶层覆盖框再截一次；
-   - 还找不到，记为「截图里找不到高亮框」，收尾对账时判失败。
-8. 去掉框和标签，记一条记录：编号、预期、判定、实际值、通过 / 失败、截图文件名、sha256、框的结果。
-9. 元素不存在或不可见时，不框元素，在页面顶部画一条横幅写明原因，照样截一张。
+```bash
+cd ts
+npm ci
+npx playwright install chromium                 # 或者用本机 Edge：PW_CHANNEL=msedge
+npm run typecheck                               # 类型检查
+npm run test:rules                              # 规则自测：15 个场景，不合规的写法必须被拦下
+npx tsx src/cli.ts --specs ../demo/specs --tests demo --suite ../demo/suites/regression.yaml   # 运行前检查（不开浏览器）
+npx playwright test --project=regression        # 框架 + 回归（--project=smoke 就是框架 + 冒烟）
+cd ../demo && python -m evidence_kit.report ../ts/out/regression -o site   # 出审阅包：和 Python 版同一个工具
+```
 
-配套的三件事：
+| | Python 版（`demo/evidence_kit`） | TypeScript 版（`ts/src`） |
+|---|---|---|
+| 一个监测点 | `ev.check("2.1", locator, text="已保存")` | `await ev.check('2.1', locator, { text: '已保存' })` |
+| 地址跳转 | `ev.check_url("1.1", page, pattern, focus=…)` | `await ev.checkUrl('1.1', page, /pattern/, { focus })` |
+| 数据核对 | `ev.check_data("3.1", "数据源", rows, match, count=1)` | `await ev.checkData('3.1', '数据源', rows, row => …, 1)` |
+| 用例对应哪条形式化用例 | `@pytest.mark.case("TC-001")` | 标题以编号开头：`test('TC-001 新建用例并保存', …)` |
+| 前提条件 | conftest.py 里的 fixture | `test.extend` 定义的 fixture（`demo/fixtures.ts`）；词表里写 `seeded_case`，TS 里叫 `seededCase` 也认 |
+| 运行前检查 | 收集阶段（Python 语法树） | `globalSetup` 和命令行（TypeScript 编译器 API） |
+| 收尾对账 | `ev` fixture 的 teardown | `ev` fixture 的 teardown |
+| 证据输出 | 插件写 `run.json` / `manifest.json` | reporter 写同样的 `run.json` / `manifest.json` |
+| 框架 + 套件 | `pytest --suite suites/regression.yaml` | `npx playwright test --project=regression`（每个项目 = 一份套件清单） |
+| 版本锁 | `app` fixture 里核对，不对退出码 3 | `globalSetup` 里核对，不对整轮中止 |
 
-| 本仓库（Python） | TypeScript |
-|---|---|
-| 收尾对账（`ev` fixture 的 teardown） | `test.extend` 定义的 fixture，`use()` 之后对账：声明的监测点 = 有截图的 + 标「未执行」的，多出的截图报错 |
-| 静态对账、规则检查（收集阶段） | ESLint 自定义规则，或者用 TypeScript 编译器 API 扫描：每个监测点编号恰好一次 `checkpoint(` 调用、编号是字面量；禁止 `page.screenshot`、裸 `expect`、`test.skip`、`waitForTimeout` |
-| 数据库核对 `ev.check_data` | `checkpointData(id, 标题, 行, 条件, 期望行数)`：把查询结果渲染进一个新页面的表格，命中的行高亮，再走上面第 5～8 步 |
-| 报告生成 | 自定义 Reporter 输出 `run.json` / `manifest.json`（同本仓库的格式），审阅包由同一份数据生成 |
-| 前提条件 | `test.extend` fixture，一条前提一个，负责建立并确认 |
-| 用例编号 | 注解或标签，Reporter API 里能拿到（[annotations](https://playwright.dev/docs/test-annotations)） |
-| 截图基线 | `toHaveScreenshot`（Python 没有），可以作为额外的回归手段，不替代人工审核 |
+已经验证过的（本机和 CI 都跑）：
+
+- 回归 8 条全过，未转化的 2 条照样列出；21 个监测点都框在元素上，截图哈希逐张对得上。
+- 同一版本连跑两轮，21 张截图逐字节相同。
+- 注入缺陷（提示文案错、点用例名不跳转），对应的 2 条用例失败：失败的那个监测点截红框图，后面的标「未执行」。
+- 被测版本不是已确认版本，整轮在开跑前中止。
+- 规则自测 15 个场景：少写、多写、重复写监测点，直接 expect，自己截图，固定等待，跳过用例，编号不是字面量，前提的 fixture 没用，标题没编号，套件里有用例库没有的编号，原文漏翻，`from` 引用不存在，用了没登记的数据源，都在运行前拦下；未转化的用例不报错、标出来。
+
+**在公司里怎么用**：
+
+1. 把 `ts/src` 做成一个包，发布到 GitLab 的包仓库（npm 包可以发到项目或群组的包仓库，CI 里用 `CI_JOB_TOKEN` 认证：[GitLab npm 包仓库](https://docs.gitlab.com/user/packages/npm_registry/)）。各套件仓库装固定版本。
+2. 套件仓库里写自己的被测系统层（地址、版本、公共步骤，对应 `demo/sut.ts`）和前提 fixture（对应 `demo/fixtures.ts`）。
+3. 平台上原来的每条 `test.spec.ts` 改成：标题以编号开头，检查全部改成 `ev.check*`，删掉过程截图。
+4. CI 用仓库根目录的 [`.gitlab-ci.yml`](.gitlab-ci.yml)：运行前检查 → 回归 → 注入缺陷必须失败 → 版本锁 → 出审阅包。
 
 ---
 
@@ -699,6 +726,15 @@ python -m evidence_kit.report out/regression -o site --reviews reviews.json     
 python tools/naive_repro.py                                         # 复现常见截图问题
 ```
 
+TypeScript 版（和上面共用同一份 specs、suites、demo_app，见上一节）：
+
+```bash
+cd ts
+npm ci && npx playwright install chromium
+npm run typecheck && npm run test:rules
+npx playwright test --project=regression
+```
+
 ```
 demo/
   evidence_kit/        框架（单独发版）：evidence 监测点证据、plugin 插件、lint 静态检查、
@@ -710,4 +746,10 @@ demo/
   versions.lock.yaml   已确认的被测版本（上位机、VI）
   tests/               框架自测
   tools/               截图问题复现、两轮比对
+ts/                    TypeScript 版框架（@playwright/test）
+  src/                 evidence 监测点证据、fixtures、reporter、lint 运行前检查、spec 读形式化用例
+  demo/                同一批 8 条用例的 TS 写法：sut 被测系统层、fixtures 前提、case_lib.spec.ts
+  tests/               规则自测
+.gitlab-ci.yml         GitLab 流水线（TS 版）
+AGENTS.md              给 AI 的转化规则
 ```

@@ -8,3 +8,10 @@ test-results/
 __pycache__/
 *.pyc
 .venv/
+
+# TypeScript 版
+ts/node_modules/
+ts/out/
+ts/test-results/
+ts/playwright-report/
+ts/version.log

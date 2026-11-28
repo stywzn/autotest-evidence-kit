@@ -1,0 +1,76 @@
+# GitLab CI：和 .github/workflows/report.yml 做同样的事，用 TypeScript 版跑。
+#
+#   运行前检查 → 框架 + 回归（再跑一轮比对）→ 注入缺陷必须失败 → 未确认版本必须中止 → 生成审阅包、发布到 GitLab Pages
+#
+# 说明：
+#   - 这个文件按 GitLab 官方文档写，本仓库在 GitHub 上，没有在 GitLab 实跑过；第一次用时看一眼流水线日志。
+#   - Playwright 镜像版本要和 ts/package.json 里的 @playwright/test 一致（https://playwright.dev/docs/ci#gitlab-ci）。
+#   - 截图和审阅包是作业产物（artifacts），不进 git；保留期用 expire_in 控制。自管 GitLab 默认 30 天、
+#     单个产物包默认上限 100 MB，管理员可以调（https://docs.gitlab.com/administration/cicd/limits/#maximum-artifacts-size）。
+#     一轮 200 条的截图会超过 100 MB：要么请管理员调大，要么按批拆成几个作业。
+#   - 发布用 pages 关键字（https://docs.gitlab.com/ci/yaml/#pages）；自管 GitLab 要管理员先开启 Pages。
+#     老版本 GitLab 不认这个关键字时，把 review-package 作业改名为 pages、输出目录用 public。
+
+stages: [check, test, report]
+
+.ts:
+  image: mcr.microsoft.com/playwright:v1.65.1-noble
+  before_script:
+    - cd ts
+    - npm ci
+
+rules-check:
+  extends: .ts
+  stage: check
+  script:
+    - npm run typecheck
+    - npm run test:rules        # 不合规的写法必须在运行前被拦住
+    - npx tsx src/cli.ts --specs ../demo/specs --tests demo --suite ../demo/suites/regression.yaml
+
+regression:
+  extends: .ts
+  stage: test
+  script:
+    - EVIDENCE_DIR=out/ts-regression RUN_TITLE="回归（TypeScript 版）" npx playwright test --project=regression
+    - EVIDENCE_DIR=out/ts-regression-again npx playwright test --project=regression   # 同一版本再跑一轮，交给 report 阶段比对
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [ts/out/ts-regression, ts/out/ts-regression-again]
+
+fault-injection:
+  extends: .ts
+  stage: test
+  script:
+    - |
+      if APP_BUG=wrong_text,no_nav EVIDENCE_DIR=out/ts-regression-bug \
+         RUN_TITLE="回归（TypeScript 版）· 注入缺陷（应失败）" npx playwright test --project=regression; then
+        echo "注入了缺陷，回归却全过了：监测点没测到东西"; exit 1
+      fi
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [ts/out/ts-regression-bug]
+
+version-lock:
+  extends: .ts
+  stage: test
+  script:
+    - |
+      if APP_BUG=new_version npx playwright test --project=smoke > version.log 2>&1; then
+        echo "被测版本不对却没有中止"; exit 1
+      fi
+      grep "不是已确认版本" version.log
+
+review-package:
+  stage: report
+  image: python:3.12-slim        # 出审阅包、比对只用 Python 标准库
+  needs: [regression, fault-injection]
+  script:
+    - cd demo
+    - python tools/compare_runs.py ../ts/out/ts-regression ../ts/out/ts-regression-again
+    - python -m evidence_kit.report ../ts/out/ts-regression ../ts/out/ts-regression-bug -o ../public --per 20
+  pages: true
+  artifacts:
+    expire_in: 30 days
+    paths: [public]

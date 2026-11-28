@@ -20,11 +20,20 @@ PASS, FAIL = (22, 163, 74), (220, 38, 38)
 # 这几种高亮方式算「截图里确实标出了重点」
 GOOD_HIGHLIGHTS = ("元素框", "顶层框", "横幅")
 
+def _shown(check):
+    """文字 / 包含 / 输入值：预期说的是「页面上显示」，所以先要看得见。
+    Playwright 的 to_have_text 不管元素可不可见，隐藏着的文字也会判通过（demo 里 TC-008 就这样假通过过）。"""
+    def run(loc, v):
+        expect(loc.first).to_be_visible()
+        check(loc, v)
+    return run
+
+
 _ASSERT = {
     "visible": lambda loc, v: expect(loc).to_be_visible() if v else expect(loc).to_be_hidden(),
-    "text": lambda loc, v: expect(loc).to_have_text(v),
-    "contains": lambda loc, v: expect(loc).to_contain_text(v),
-    "value": lambda loc, v: expect(loc).to_have_value(v),
+    "text": _shown(lambda loc, v: expect(loc).to_have_text(v)),
+    "contains": _shown(lambda loc, v: expect(loc).to_contain_text(v)),
+    "value": _shown(lambda loc, v: expect(loc).to_have_value(v)),
     "count": lambda loc, v: expect(loc).to_have_count(v),
 }
 
@@ -231,7 +240,8 @@ class Evidence:
 
         if handle is None:
             page.evaluate(_BANNER, {"color": css, "label": f"{label}  {note}".strip()})
-            png, highlight = _snap(page), "横幅"
+            # 本来就该用横幅的（数量、不存在、地址）算合格；本该框元素却框不了的，不算，收尾对账会报出来
+            png, highlight = _snap(page), "横幅" if banner_only else f"横幅（{note}）"
             page.evaluate(_CLEAR)
         else:
             handle.evaluate(_SETTLE)

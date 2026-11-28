@@ -32,9 +32,19 @@
 
 ## 二、形式化用例 → 用例代码
 
-示例见 [`demo/cases/test_case_lib.py`](demo/cases/test_case_lib.py)。规则：
+示例：Python 版 [`demo/cases/test_case_lib.py`](demo/cases/test_case_lib.py)，TypeScript 版 [`ts/demo/case_lib.spec.ts`](ts/demo/case_lib.spec.ts)。两版规则相同，写法对照：
 
-1. 函数上写 `@pytest.mark.case("编号")`，编号和形式化用例一致。
+| | Python | TypeScript |
+|---|---|---|
+| 对应哪条形式化用例 | `@pytest.mark.case("TC-001")` | 标题以编号开头：`test('TC-001 新建用例并保存', async ({ app, ev }) => …)` |
+| 一个监测点 | `ev.check("2.1", locator, text="已保存")` | `await ev.check('2.1', locator, { text: '已保存' })` |
+| 地址跳转 | `ev.check_url("1.1", page, pattern)` | `await ev.checkUrl('1.1', page, /pattern/)` |
+| 数据核对 | `ev.check_data("3.1", "数据源", rows, match, count=1)` | `await ev.checkData('3.1', '数据源', rows, row => …, 1)` |
+| 运行前检查 | `pytest --collect-only` | `npx tsx src/cli.ts --specs … --tests … --suite …` |
+
+规则（下面用 Python 写法举例，TS 同理）：
+
+1. 用例写明对应的编号（Python 用 `@pytest.mark.case("编号")`，TS 用标题开头的编号），和形式化用例一致。
 2. **每个监测点恰好一次检查调用**：`ev.check` / `ev.check_url` / `ev.check_data`。编号写成字面量（`"2.1"`），和形式化用例的监测点一一对应，不多不少。
 3. **不许**：直接 `expect` / `assert`、`page.screenshot`、`sleep` / `wait_for_timeout`、`skip` / `xfail`、用 `try/except` 吞掉失败。
 4. **前提用 fixture 建立**：参数里写 fixture 名，不在用例里手写准备步骤。fixture 负责建立前提并确认它成立，建立不了就让用例出错。

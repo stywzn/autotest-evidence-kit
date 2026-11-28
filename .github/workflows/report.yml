@@ -66,8 +66,44 @@ jobs:
           set -e
           test "$code" = 3 || { echo "::error::被测版本不对却没有中止（退出码 $code）"; exit 1; }
 
-      - name: 生成报告（代码从 run.json / manifest.json 生成，不经过 AI）
-        run: python -m evidence_kit.report out/regression out/regression-bug -o site  # 一轮一个套件：发布回归和它的注入缺陷版
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: TypeScript 版：安装依赖和浏览器
+        working-directory: ts
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: TypeScript 版：类型检查 + 规则自测（不合规的写法在运行前被拦住）
+        working-directory: ts
+        run: |
+          npm run typecheck
+          npm run test:rules
+
+      - name: TypeScript 版：框架 + 回归套件，再跑一轮比对
+        working-directory: ts
+        run: |
+          EVIDENCE_DIR=out/ts-regression RUN_TITLE="回归（TypeScript 版）" npx playwright test --project=regression
+          EVIDENCE_DIR=out/ts-regression-again npx playwright test --project=regression
+          python ../demo/tools/compare_runs.py out/ts-regression out/ts-regression-again
+
+      - name: TypeScript 版：注入缺陷必须失败，未确认版本必须中止
+        working-directory: ts
+        run: |
+          if APP_BUG=wrong_text,no_nav EVIDENCE_DIR=out/ts-regression-bug \
+             RUN_TITLE="回归（TypeScript 版）· 注入缺陷：保存提示文案错、点用例名不跳转（应失败）" \
+             npx playwright test --project=regression; then
+            echo "::error::注入了缺陷，TS 回归却全过了：监测点没测到东西"; exit 1
+          fi
+          if APP_BUG=new_version npx playwright test --project=smoke > version.log 2>&1; then
+            echo "::error::被测版本不对却没有中止"; exit 1
+          fi
+          grep "不是已确认版本" version.log
+
+      - name: 生成报告（代码从 run.json / manifest.json 生成，不经过 AI；TS 版的证据格式一样，同一个工具出包）
+        run: python -m evidence_kit.report out/regression out/regression-bug ../ts/out/ts-regression ../ts/out/ts-regression-bug -o site
 
       - uses: actions/upload-pages-artifact@v5
         with:
