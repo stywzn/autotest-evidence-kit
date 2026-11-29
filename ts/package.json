@@ -5,7 +5,7 @@
   "description": "UI 自动化监测点证据框架（TypeScript / @playwright/test 版）：每个监测点一张带高亮的截图，形式化用例、代码、证据三方对账",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:rules": "tsx --test tests/rules.test.ts",
+    "test:rules": "tsx --test tests/rules.test.ts tests/audit.test.ts",
     "check": "tsx src/cli.ts",
     "smoke": "playwright test --project=smoke",
     "regression": "playwright test --project=regression"

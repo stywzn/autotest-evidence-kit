@@ -30,7 +30,7 @@ import pytest
 import yaml
 
 from .evidence import Evidence
-from .lint import checkpoint_calls, data_sources_used, lint_case_file
+from .lint import checkpoint_calls, data_sources_used, flow_problems, lint_case_file
 
 SCHEMA_VERSION = 1  # run.json / manifest.json 的格式版本：平台适配层按它解析
 
@@ -225,6 +225,7 @@ def _match_checkpoints(item, info) -> list[str]:
     """运行前静态对账：代码里的 ev.check* 编号和形式化用例的监测点必须一一对应。"""
     path = Path(item.path)
     calls, problems = checkpoint_calls(path, item.originalname)
+    problems += flow_problems(path, item.originalname)
     # 数据核对只能用登记过的数据源：「库」到底指什么、在哪看，先写清楚，不让人或 AI 自己去理解
     used, more = data_sources_used(path, item.originalname)
     problems += more

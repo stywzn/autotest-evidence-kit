@@ -42,6 +42,18 @@ function specFiles(dir: string): string[] {
 /** fixture 名比较时忽略下划线和大小写：词表写 seeded_case，TS 里写 seededCase 也对得上。 */
 const sameFixture = (name: string) => name.replace(/_/g, '').toLowerCase();
 
+const isEvCall = (n: ts.Node) =>
+  ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && EV_METHODS.has(n.expression.name.text)
+  && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'ev';
+
+const LOGICAL = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]);
+const isConditional = (n: ts.Node) =>
+  ts.isIfStatement(n) || ts.isConditionalExpression(n) || ts.isSwitchStatement(n) || ts.isTryStatement(n)
+  || ts.isCatchClause(n) || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n)
+  || ts.isWhileStatement(n) || ts.isDoStatement(n)
+  || (ts.isBinaryExpression(n) && LOGICAL.has(n.operatorToken.kind));
+const isFunction = (n: ts.Node) => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n);
+
 const literal = (n?: ts.Node) =>
   n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : undefined;
 
@@ -52,7 +64,21 @@ export function scanFile(path: string): { tests: StaticTest[]; problems: string[
   const tests: StaticTest[] = [];
   const problems = new Set<string>();
 
+  /** 每个监测点都要无条件执行：不提前 return，ev 调用不放进 if / 循环 / try / 条件表达式 / 回调。
+   *  「环境不满足就跳过这一步」「有时候查、有时候不查」都是假绿的来源。 */
+  const flow = (node: ts.Node, conditional: boolean, nested: boolean) => {
+    ts.forEachChild(node, child => {
+      if (ts.isReturnStatement(child) && !nested)
+        problems.add(`${at(child)} 用例里不许提前 return：后面的监测点会悄悄不跑（环境不满足就是前提没建立，让 fixture 报错）`);
+      if (isEvCall(child) && (conditional || nested))
+        problems.add(`${at(child)} 监测点要无条件执行：ev 调用不能放在 if / 循环 / try / 条件表达式 / 回调里`);
+      flow(child, conditional || isConditional(child), nested || isFunction(child));
+    });
+  };
+
   const visit = (node: ts.Node, current?: StaticTest) => {
+    if (ts.isTryStatement(node))
+      problems.add(`${at(node)} 不许 try/catch：失败要暴露出来，不能吞掉，也不能换成「不判定」`);
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       // 不许绕过 ev
@@ -78,7 +104,10 @@ export function scanFile(path: string): { tests: StaticTest[]; problems: string[
           ? param.elements.map(e => (e.propertyName ?? e.name).getText(sf)) : [];
         const t: StaticTest = { id: caseIdOf(title), title, where: at(node), fixtures, calls: [], sources: [] };
         tests.push(t);
-        if (fn) ts.forEachChild(fn.body, c => visit(c, t));
+        if (fn) {
+          ts.forEachChild(fn.body, c => visit(c, t));
+          flow(fn.body, false, false);
+        }
         return;
       }
 

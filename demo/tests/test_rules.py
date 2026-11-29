@@ -70,6 +70,7 @@ def test_ok(app, ev):
 '''
 
 LAST = 'visible=True)\n'
+LINE_12 = '    ev.check("1.2", app.locator("button"), visible=True)\n'
 
 SCENARIOS = {
     "合规写法能通过": (GOOD, None, 0, "1 test collected"),
@@ -94,6 +95,16 @@ SCENARIOS = {
                      'ev.check_data("1.2", "后台 tests 表", [], lambda r: True, count=0)'),
         None, 4, "数据源「后台 tests 表」没在词表里登记"),
     "from 引用了原文里没有的条目": (GOOD, None, 4, "原文里没有这一条", SPEC.replace("from: [1, 2]", "from: [1, 2, 9]")),
+    # 下面三种是真实假绿里 AI 用过的写法
+    "假绿写法：try 吞掉失败": (
+        GOOD.replace(LINE_12, '    try:\n    ' + LINE_12 + '    except AssertionError:\n        pass\n'),
+        None, 4, "不许 try/except"),
+    "假绿写法：环境不满足就提前 return": (
+        GOOD.replace(LINE_12, '    if not app.locator("button").is_visible():\n        return\n' + LINE_12),
+        None, 4, "不许提前 return"),
+    "假绿写法：有条件地检查": (
+        GOOD.replace(LINE_12, '    if app.locator("button").count():\n    ' + LINE_12),
+        None, 4, "监测点要无条件执行"),
 }
 
 

@@ -1,10 +1,9 @@
-# GitLab CI：和 .github/workflows/report.yml 做同样的事，用 TypeScript 版跑。
+# GitLab CI：和 .github/workflows/report.yml 做同样的事，跑 Python 版（项目现在用 Python；TS 版在 ts/ 目录，留作以后重构）。
 #
-#   运行前检查 → 框架 + 回归（再跑一轮比对）→ 注入缺陷必须失败 → 未确认版本必须中止 → 生成审阅包、发布到 GitLab Pages
+#   改动范围检查 → 运行前检查 → 框架 + 回归（再跑一轮比对）→ 注入缺陷必须失败 → 未确认版本必须中止 → 出审阅包、发布到 GitLab Pages
 #
 # 说明：
 #   - 这个文件按 GitLab 官方文档写，本仓库在 GitHub 上，没有在 GitLab 实跑过；第一次用时看一眼流水线日志。
-#   - Playwright 镜像版本要和 ts/package.json 里的 @playwright/test 一致（https://playwright.dev/docs/ci#gitlab-ci）。
 #   - 截图和审阅包是作业产物（artifacts），不进 git；保留期用 expire_in 控制。自管 GitLab 默认 30 天、
 #     单个产物包默认上限 100 MB，管理员可以调（https://docs.gitlab.com/administration/cicd/limits/#maximum-artifacts-size）。
 #     一轮 200 条的截图会超过 100 MB：要么请管理员调大，要么按批拆成几个作业。
@@ -13,63 +12,102 @@
 
 stages: [check, test, report]
 
-.ts:
-  image: mcr.microsoft.com/playwright:v1.65.1-noble
+variables:
+  PYTHONUTF8: "1"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+# 把 AI 框住：AI 只能改形式化用例（demo/specs/case_lib.yaml 这类）和用例代码（demo/cases/test_*.py）。
+# 约定 AI 的改动放在 ai/ 开头的分支上；这样的分支改了下面这些只能由人改的文件，这个作业就会出现并失败。
+# rules:changes 和 compare_to 按 GitLab 文档写（https://docs.gitlab.com/ci/yaml/#ruleschanges），未实跑。
+ai-scope:
+  stage: check
+  image: alpine:3.20
+  rules:
+    - if: $CI_COMMIT_BRANCH =~ /^ai\//
+      changes:
+        paths:
+          - demo/evidence_kit/**/*        # 框架
+          - demo/conftest.py              # 接入框架、浏览器配置
+          - demo/pytest.ini
+          - demo/requirements.txt
+          - demo/cases/conftest.py        # 前提条件 fixture
+          - demo/cases/steps.py           # 公共步骤
+          - demo/specs/_preconditions.yaml  # 前提词表、数据源词表
+          - demo/suites/**/*              # 套件清单
+          - demo/versions.lock.yaml       # 已确认版本
+          - demo/tests/**/*               # 框架自测
+          - ts/**/*                       # TS 版框架（以后重构用）
+          - .gitlab-ci.yml
+          - AGENTS.md
+          - prompts/**/*
+        compare_to: refs/heads/main
+  script:
+    - echo "AI 分支改了只能由人改的文件（框架、前提和数据源词表、公共步骤、套件清单、版本锁、流水线、给 AI 的规则）"
+    - exit 1
+
+.py:
+  image: python:3.12
+  cache:
+    paths: [.cache/pip]
   before_script:
-    - cd ts
-    - npm ci
+    - cd demo
+    - pip install -r requirements.txt
+    - python -m playwright install --with-deps chromium   # --with-deps 会装中文字体，截图里的中文不会变方块
 
 rules-check:
-  extends: .ts
+  extends: .py
   stage: check
+  before_script:
+    - cd demo
+    - pip install -r requirements.txt
   script:
-    - npm run typecheck
-    - npm run test:rules        # 不合规的写法必须在运行前被拦住
-    - npx tsx src/cli.ts --specs ../demo/specs --tests demo --suite ../demo/suites/regression.yaml
+    - pytest tests -q                                             # 框架自测：不合规的写法必须在运行前被拦住
+    - pytest --suite suites/regression.yaml --collect-only -q    # 运行前检查：原文覆盖、编号对账、禁用写法
 
 regression:
-  extends: .ts
+  extends: .py
   stage: test
   script:
-    - EVIDENCE_DIR=out/ts-regression RUN_TITLE="回归（TypeScript 版）" npx playwright test --project=regression
-    - EVIDENCE_DIR=out/ts-regression-again npx playwright test --project=regression   # 同一版本再跑一轮，交给 report 阶段比对
+    - pytest --suite suites/regression.yaml --evidence-dir out/regression
+    - pytest --suite suites/regression.yaml --evidence-dir out/regression-again -q
+    - python tools/compare_runs.py out/regression out/regression-again   # 同一版本两轮：结论和每张截图都必须一致
   artifacts:
     when: always
     expire_in: 30 days
-    paths: [ts/out/ts-regression, ts/out/ts-regression-again]
+    paths: [demo/out/regression]
 
 fault-injection:
-  extends: .ts
+  extends: .py
   stage: test
   script:
     - |
-      if APP_BUG=wrong_text,no_nav EVIDENCE_DIR=out/ts-regression-bug \
-         RUN_TITLE="回归（TypeScript 版）· 注入缺陷（应失败）" npx playwright test --project=regression; then
+      if pytest --suite suites/regression.yaml --app-bug wrong_text,no_nav --evidence-dir out/regression-bug \
+           --run-title "回归 · 注入缺陷：保存提示文案错、点用例名不跳转（应失败）"; then
         echo "注入了缺陷，回归却全过了：监测点没测到东西"; exit 1
       fi
   artifacts:
     when: always
     expire_in: 30 days
-    paths: [ts/out/ts-regression-bug]
+    paths: [demo/out/regression-bug]
 
 version-lock:
-  extends: .ts
+  extends: .py
   stage: test
   script:
     - |
-      if APP_BUG=new_version npx playwright test --project=smoke > version.log 2>&1; then
-        echo "被测版本不对却没有中止"; exit 1
-      fi
-      grep "不是已确认版本" version.log
+      set +e
+      pytest --suite suites/smoke.yaml --app-bug new_version --evidence-dir out/version -q
+      code=$?
+      set -e
+      if [ "$code" != 3 ]; then echo "被测版本不对却没有中止（退出码 $code）"; exit 1; fi
 
 review-package:
   stage: report
-  image: python:3.12-slim        # 出审阅包、比对只用 Python 标准库
+  image: python:3.12-slim        # 出审阅包只用 Python 标准库
   needs: [regression, fault-injection]
   script:
     - cd demo
-    - python tools/compare_runs.py ../ts/out/ts-regression ../ts/out/ts-regression-again
-    - python -m evidence_kit.report ../ts/out/ts-regression ../ts/out/ts-regression-bug -o ../public --per 20
+    - python -m evidence_kit.report out/regression out/regression-bug -o ../public --per 20
   pages: true
   artifacts:
     expire_in: 30 days

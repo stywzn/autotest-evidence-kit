@@ -125,6 +125,18 @@ test('数据核对用了没登记的数据源（自己去查后台库）', () =>
 test('登记过的数据源可以用', () =>
   assert.deepEqual(check(GOOD.replace(LINE_12, "  await ev.checkData('1.2', '用例库查询结果', [], () => true, 0);\n")).problems, []));
 
+// 下面三种是真实假绿里 AI 用过的写法
+test('假绿写法：try 吞掉失败', () =>
+  has(check(GOOD.replace(LINE_12, '  try {\n  ' + LINE_12 + '  } catch { /* 不判定 */ }\n')).problems, '不许 try/catch'));
+
+test('假绿写法：环境不满足就提前 return', () =>
+  has(check(GOOD.replace(LINE_12, "  if (!(await app.locator('button').isVisible())) return;\n" + LINE_12)).problems, '不许提前 return'));
+
+test('假绿写法：有条件地检查', () => {
+  has(check(GOOD.replace(LINE_12, "  if (await app.locator('button').count()) {\n  " + LINE_12 + '  }\n')).problems, '监测点要无条件执行');
+  has(check(GOOD.replace(LINE_12, "  (await app.locator('button').count()) && " + LINE_12.trimStart())).problems, '监测点要无条件执行');
+});
+
 test('套件里还没翻译、或翻译了没写代码的用例：不报错，标未转化', () => {
   const r = check(GOOD, { spec: SPEC + PENDING + NO_CODE, suite: 'cases: [TC-1, TC-2, TC-3]\n' });
   assert.deepEqual(r.problems, []);
