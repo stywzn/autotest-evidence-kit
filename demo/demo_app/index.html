@@ -20,6 +20,8 @@
   input,select,button{font:inherit;padding:4px 8px}
   #toast{min-height:28px;margin-top:12px;font-size:18px;opacity:0;transition:opacity 1.2s}
   #toast.show{opacity:1}
+  .ek-toast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#1f2329;color:#fff;
+    padding:8px 18px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.25);z-index:1000}
   table{border-collapse:collapse;width:100%;margin-top:12px}
   td,th{border-bottom:1px solid #d0d7de;padding:6px 8px;text-align:left}
   a{color:#0969da;cursor:pointer}
@@ -100,12 +102,23 @@ $('#save').onclick = () => {
   }, 400);
 };
 
+// 短命提示（toast）：出现 3 秒后自动消失——ev.check 那种「先看再查」来不及，只能靠点击瞬间留证
+function toast(text) {
+  const t = document.createElement('div');
+  t.className = 'ek-toast';
+  t.setAttribute('role', 'alert');
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3000);
+}
+
 $('#cases').addEventListener('click', e => {
   const del = e.target.closest('.del');
   if (del) {
     const c = __db.find(x => x.id == del.dataset.id);
     $('#confirm-text').textContent = `确定删除「${c.name}」吗？`;
     $('#confirm').dataset.id = c.id;
+    $('#confirm').dataset.name = c.name;
     $('#confirm').showModal();
   }
   const open = e.target.closest('.open');
@@ -125,6 +138,7 @@ $('#confirm-yes').onclick = () => {
   window.__db = __db.filter(x => x.id !== id);
   $('#confirm').close();
   render();
+  toast(`已删除：${$('#confirm').dataset.name}`);  // 3 秒后消失
 };
 $('#confirm-no').onclick = () => $('#confirm').close();
 </script>

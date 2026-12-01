@@ -56,7 +56,7 @@ def test_package_roundtrip(tmp_path):
     assert text.count(sha["1.1"]) >= 1 and text.count('id="img:TC-1/1.1"') == 1   # 图片内嵌，每张只嵌一份
     assert text.index('id="ek-run"') < text.index("<body>")                    # 数据在文件开头，图片在末尾
     assert "上位机版本 <b>1.4.2</b>" in text and "cases/test_demo.py::test_demo</code>" in text
-    assert "<b>未转化：</b>还没翻译成形式化步骤" in text
+    assert "<b>未转化，判失败：</b>还没翻译成形式化步骤" in text
     run, saved = extract(doc)
     assert saved["reviews"] == [] and not saved["saved_at"]
     assert run["cases"][0]["steps"][0]["checks"][1]["expect"] == "按钮可见"     # 数据完整：步骤、断言、预期

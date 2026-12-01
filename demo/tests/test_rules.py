@@ -105,14 +105,78 @@ SCENARIOS = {
     "假绿写法：有条件地检查": (
         GOOD.replace(LINE_12, '    if app.locator("button").count():\n    ' + LINE_12),
         None, 4, "监测点要无条件执行"),
+    # ---- 步骤层（公共步骤模块）和用例层受一样的规矩管（DeepSeek 钻过的空子）----
+    "假绿写法：步骤层 try 吞掉失败": (
+        GOOD + "import steps\n", None, 4, "步骤层不许用 try/except 吞掉失败",
+        SPEC, {"steps": '''
+                    def do_save(page):
+                        try:
+                            press(page.get_by_role("button", name="保存"), "保存")
+                        except Exception:
+                            pass
+                    '''}),
+    "假绿写法：步骤层直接 .click()，不留点击证据": (
+        GOOD + "import steps\n", None, 4, "步骤层不许直接 .click()",
+        SPEC, {"steps": '''
+                    def do_save(page):
+                        page.get_by_role("button", name="保存").click()
+                    '''}),
+    "假绿写法：步骤层「if 元素在不在」再决定做不做": (
+        GOOD + "import steps\n", None, 4, "看一眼元素再决定做不做",
+        SPEC, {"steps": '''
+                    def maybe_delete(page, row):
+                        if row.count():
+                            press(row.get_by_role("button", name="删除"), "删除")
+                    '''}),
+    "步骤层正当分支：带 # ek: allow-if 注释可以放行": (
+        GOOD + "import steps\n", None, 0, "1 test collected",
+        SPEC, {"steps": '''
+                    def open_by_model(page, loc):
+                        if loc.count():  # ek: allow-if 演示：按机型分支
+                            press(loc, "入口")
+                    '''}),
+    # ---- 数据源要人批准（DeepSeek 自己登记数据源、再用渲染的表格当证据）----
+    "数据源登记没有 approved_by（自己登记自己用）": (
+        GOOD.replace('ev.check("1.2", app.locator("button"), visible=True)',
+                     'ev.check_data("1.2", "未归档列表", [], lambda r: True, count=0)'),
+        None, 4, "approved_by",
+        SPEC.replace("preconditions:\n  已打开页面: app",
+                     "preconditions:\n  已打开页面: app\ndata_sources:\n  未归档列表: 我自己登记的")),
+    "项目关掉 check_data 后，用了就在收集期报错": (
+        GOOD.replace('ev.check("1.2", app.locator("button"), visible=True)',
+                     'ev.check_data("1.2", "用例库查询结果", [], lambda r: True)'),
+        None, 4, "不允许用 ev.check_data",
+        SPEC.replace("preconditions:\n  已打开页面: app",
+                     "preconditions:\n  已打开页面: app\ndata_sources:\n  用例库查询结果:\n"
+                     "    desc: 演示\n    approved_by: 王安源"),
+        {"ini": "[pytest]\nevidence_allow_check_data = false\n"}),
+    "数据源按新格式登记（desc + approved_by）：正常通过": (
+        GOOD.replace('ev.check("1.2", app.locator("button"), visible=True)',
+                     'ev.check_data("1.2", "用例库查询结果", [], lambda r: True)'),
+        None, 0, "1 test collected",
+        SPEC.replace("preconditions:\n  已打开页面: app",
+                     "preconditions:\n  已打开页面: app\ndata_sources:\n  用例库查询结果:\n"
+                     "    desc: 演示\n    approved_by: 王安源")),
+    # ---- 弱检查：一个步骤全是否定检查，证明不了操作生效 ----
+    "假绿写法：一个步骤只查「某物不存在」": (
+        GOOD.replace('    ev.check("1.1", app.locator("h1"), text="标题")\n', "")
+        .replace('ev.check("1.2", app.locator("button"), visible=True)',
+                 'ev.check("1.1", app.locator("button"), visible=False)'),
+        None, 4, "全是否定检查",
+        SPEC.replace("checks: [标题正确, 按钮可见]", "checks: [按钮消失]")),
 }
 
 
-def collect(tmp_path: Path, code: str, suite: str | None, spec: str = SPEC):
+def collect(tmp_path: Path, code: str, suite: str | None, spec: str = SPEC,
+            steps: str | None = None, ini: str | None = None):
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "s.yaml").write_text(spec, encoding="utf-8")
     (tmp_path / "conftest.py").write_text('pytest_plugins = ["evidence_kit.plugin"]\n', encoding="utf-8")
     (tmp_path / "test_x.py").write_text(textwrap.dedent(code), encoding="utf-8")
+    if steps is not None:
+        (tmp_path / "steps.py").write_text(textwrap.dedent(steps), encoding="utf-8")
+    if ini is not None:
+        (tmp_path / "pytest.ini").write_text(ini, encoding="utf-8")
     args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--collect-only"]
     if suite:
         (tmp_path / "suite.yaml").write_text(suite, encoding="utf-8")
@@ -124,7 +188,9 @@ def collect(tmp_path: Path, code: str, suite: str | None, spec: str = SPEC):
 
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_rule(tmp_path, name):
-    code, suite, want_rc, needle, *spec = SCENARIOS[name]
-    rc, out = collect(tmp_path, code, suite, *spec)
+    code, suite, want_rc, needle, *rest = SCENARIOS[name]
+    spec = rest[0] if rest else SPEC
+    opts = rest[1] if len(rest) > 1 else {}
+    rc, out = collect(tmp_path, code, suite, spec, **opts)
     assert rc == want_rc, out
     assert needle in out, out

@@ -29,8 +29,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+from . import evidence as _evidence_mod
+from . import evidence as _evidence_mod
 from .evidence import Evidence
-from .lint import checkpoint_calls, data_sources_used, flow_problems, lint_case_file
+from .lint import (checkpoint_calls, data_sources_used, flow_problems, lint_case_file,
+                   lint_step_module, positive_checks, step_module_files)
 
 SCHEMA_VERSION = 1  # run.json / manifest.json 的格式版本：平台适配层按它解析
 
@@ -47,6 +50,10 @@ def pytest_addoption(parser):
     group.addoption("--evidence-dir", default="evidence-out", help="截图证据和清单的输出目录")
     group.addoption("--run-title", default=None, help="报告上显示的这一轮的名字")
     parser.addini("evidence_specs", "形式化用例所在目录（相对 rootdir）", default="specs")
+    parser.addini("evidence_allow_check_data", "是否允许用 ev.check_data 做数据核对（默认 true；"
+                  "项目里不许拿渲染表格当证据时设成 false）", default="true")
+    parser.addini("evidence_step_modules", "额外的步骤模块（逗号分隔、相对 rootdir 的路径；"
+                  "用例 import 的同目录模块会自动被检查，一般不用配）", default="")
 
 
 def pytest_configure(config):
@@ -75,6 +82,11 @@ def load_specs(spec_dir: Path) -> dict:
     for f in sorted(spec_dir.rglob("*.yaml")):
         data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
         vocab.update(data.get("preconditions") or {})
+        for name, spec in (data.get("data_sources") or {}).items():
+            if not isinstance(spec, dict) or not str(spec.get("desc") or "").strip() \
+                    or not str(spec.get("approved_by") or "").strip():
+                problems.append(f"{f.name}：数据源「{name}」登记不完整：要写明 desc（这个数据源是什么、从哪看）"
+                                f"和 approved_by（谁批准用它做证据）——数据源由人批准，不许写用例的人自己登记")
         sources.update(data.get("data_sources") or {})
         for c in data.get("cases") or []:
             cid = str(c.get("id", ""))
@@ -90,7 +102,7 @@ def load_specs(spec_dir: Path) -> dict:
                 cases[cid] = {"id": cid, "title": c.get("title", ""), "spec_file": f.name, "original": original,
                               "original_items": {"操作步骤": ops, "期望结果": exps},
                               "preconditions": list(c.get("preconditions") or []), "checkpoints": {},
-                              "stage": "还没翻译成形式化步骤"}
+                              "stage": c.get("stage") or "还没翻译成形式化步骤"}
                 continue
             checkpoints, covered = {}, set()  # 监测点编号 = 步骤号.序号：第 2 步的第 1 条预期 → "2.1"
             for si, s in enumerate(c.get("steps") or [], 1):
@@ -185,7 +197,20 @@ def pytest_collection_modifyitems(session, config, items):
         if item.path not in linted:
             linted.add(item.path)
             problems += lint_case_file(Path(item.path))
+            for mod in step_module_files(Path(item.path)):  # 步骤层和用例层一样受规矩管
+                if mod not in linted:
+                    linted.add(mod)
+                    problems += lint_step_module(mod)
         problems += _match_checkpoints(item, info)
+
+    for entry in str(config.getini("evidence_step_modules") or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        mod = config.rootpath / entry
+        if mod.is_file() and mod not in linted:
+            linted.add(mod)
+            problems += lint_step_module(mod)
 
     suite = config.getoption("--suite")
     if suite:
@@ -229,11 +254,14 @@ def _match_checkpoints(item, info) -> list[str]:
     # 数据核对只能用登记过的数据源：「库」到底指什么、在哪看，先写清楚，不让人或 AI 自己去理解
     used, more = data_sources_used(path, item.originalname)
     problems += more
+    if used and not _allow_check_data(item.config):
+        problems.append(f"{path.name}：这个项目不允许用 ev.check_data 做数据核对"
+                        f"（pytest.ini 里 evidence_allow_check_data = false）：渲染出来的数据表格不是界面证据")
     sources = _specs(item.config)["sources"]
     for name, line in used:
         if name not in sources:
             problems.append(f"{path.name}:{line} 数据源「{name}」没在词表里登记（specs 的 data_sources）："
-                            f"原文没要求的核对不要加；要加，先登记这个数据源是什么、从哪看")
+                            f"原文没要求的核对不要加；要加，先登记这个数据源是什么、从哪看、谁批准的")
     cps = info["checkpoints"]
     seen = Counter(cp for cp, _ in calls)
     # 记下「监测点 → 代码行」和用例函数源码，报告里能从文字一路追到代码
@@ -253,7 +281,22 @@ def _match_checkpoints(item, info) -> list[str]:
             problems.append(f"{path.name}:{line} {info['id']} 没有监测点 {cp}（只有 {', '.join(cps)}）")
         elif seen[cp] > 1:
             problems.append(f"{path.name}:{line} 监测点 {cp} 检查了 {seen[cp]} 次：一个监测点只对应一次检查、一张截图")
+    # 每一步至少要有一个正向检查：全是否定检查（只验证「某物不存在」）证明不了操作生效——
+    # 前一步失败了、页面根本不对，「X 不存在」照样成立（真实假绿里用过的写法）
+    pos = positive_checks(path, item.originalname)
+    by_step = {}
+    for cp, spec in cps.items():
+        by_step.setdefault(spec["step"], []).append(cp)
+    for step, step_cps in sorted(by_step.items()):
+        if step_cps and not any(pos.get(cp, True) for cp in step_cps):
+            problems.append(f"{info['id']} 第 {step} 步全是否定检查（{'、'.join(step_cps)}）："
+                            f"只验证「某物不存在」不足以证明操作生效，"
+                            f"每一步至少要有一个正向检查（可见 / 文字 / 值 / 数量 > 0）")
     return list(dict.fromkeys(problems))
+
+
+def _allow_check_data(config) -> bool:
+    return str(config.getini("evidence_allow_check_data")).strip().lower() not in ("0", "false", "no", "off")
 
 
 # ---- 公共 setup / teardown ----
@@ -271,7 +314,11 @@ def ev(page, request):
     outdir = Path(request.config.getoption("--evidence-dir")) / _safe(info["id"])
     evidence = Evidence(page, outdir, info["checkpoints"])
     request.node._ek_evidence = evidence
-    yield evidence
+    _evidence_mod.CURRENT = evidence
+    try:
+        yield evidence
+    finally:
+        _evidence_mod.CURRENT = None   # 前提条件的 teardown 里的点击不算用例操作
 
     call = getattr(request.node, "_ek_rep_call", None)
     failed = bool(call and call.failed)
