@@ -42,20 +42,24 @@
 | 一个监测点 | `ev.check("2.1", locator, text="已保存")` | `await ev.check('2.1', locator, { text: '已保存' })` |
 | 地址跳转 | `ev.check_url("1.1", page, pattern)` | `await ev.checkUrl('1.1', page, /pattern/)` |
 | 数据核对 | `ev.check_data("3.1", "数据源", rows, match, count=1)` | `await ev.checkData('3.1', '数据源', rows, row => …, 1)` |
+| 点击留证 | `press(locator, name)`（步骤层 / 用例层都可用，`from evidence_kit.evidence import press`） | TS 版待跟进 |
+| 短命提示（toast） | `press(locator, name, expect_toast=True)` + `ev.check_toast("2.1", contains="已保存")` | TS 版待跟进 |
 | 运行前检查 | `pytest --collect-only` | `npx tsx src/cli.ts --specs … --tests … --suite …` |
 
 规则（下面用 Python 写法举例，TS 同理）：
 
 1. 用例写明对应的编号（Python 用 `@pytest.mark.case("编号")`，TS 用标题开头的编号），和形式化用例一致。
-2. **每个监测点恰好一次检查调用**：`ev.check` / `ev.check_url` / `ev.check_data`。编号写成字面量（`"2.1"`），和形式化用例的监测点一一对应，不多不少。
-3. **不许**（运行前检查会逐条拦下）：
+2. **每个监测点恰好一次检查调用**：`ev.check` / `ev.check_url` / `ev.check_data` / `ev.check_toast`。编号写成字面量（`"2.1"`），和形式化用例的监测点一一对应，不多不少。
+3. **不许**（运行前检查会逐条拦下，用例文件和公共步骤模块都查）：
    - 直接 `expect` / `assert`；
    - `page.screenshot`；
    - `sleep` / `wait_for_timeout`；
    - `skip` / `xfail`；
-   - `try` 吞掉失败；
+   - `try` 吞掉失败（步骤层里 `except Exception` 只有 `pass`/`return`/`continue` 也算）；
    - 提前 `return`（「环境不满足就不往下做」）；
-   - 把 `ev` 调用放进 `if`、循环、条件表达式、回调里（「有时候查、有时候不查」）。
+   - 把 `ev` 调用放进 `if`、循环、条件表达式、回调里（「有时候查、有时候不查」）；
+   - 步骤层直接 `.click()`：点击必须走 `press()`（点之前截蓝框图，点不到留红图判失败）；
+   - 步骤层「`if 元素.count()` / `is_visible()` 再决定做不做」：元素不在就是前提没建立，让用例失败；正当分支（比如按机型）在行尾写注释 `# ek: allow-if` 原因。
 
    这几种都是真实假绿里用过的写法。环境不对就是前提没建立：交给 fixture 报错，用例里不处理。
 4. **前提用 fixture 建立**：参数里写 fixture 名，不在用例里手写准备步骤。fixture 负责建立前提并确认它成立，建立不了就让用例出错。
@@ -63,10 +67,13 @@
 6. **框预期里的对象，不框被点的按钮**。`ev.check` 的第二个参数是要检查的元素，框会画在它上面。定位优先用 `get_by_role` / `get_by_label` / test id，不用一长串 CSS。
 7. **一个 check 只给一个判定条件**：`visible` / `text` / `contains` / `value` / `count` 选一个，框架强制。
 8. **数据核对用 `ev.check_data`**：`ev.check_data("3.1", "用例库查询结果", 查询结果, 条件, count=1)`。
-   - 第二个参数是数据源名，必须是词表 `data_sources` 里登记过的，否则运行前报错。
+   - 第二个参数是数据源名，必须是词表 `data_sources` 里登记过的，而且登记时要写 `desc` 和 `approved_by`（谁批准的），否则运行前报错。
+   - 它的截图是**渲染出来的数据表格，带「非界面证据」水印**，报告里单列一类——不能拿它冒充界面截图。项目可以整体关掉它（`pytest.ini` 里 `evidence_allow_check_data = false`）。
    - 查询写在公共步骤里。查询结果由框架渲染成单独一张表格截图，命中的行高亮，「符合条件的有几行」由代码算。
    - 查询要限定范围，只查这条用例自己造的数据。不能拿全库总数和界面上的条数比。
    - 不许把数据库结果画在界面截图上，不许自己写「一致」这样的结论文字。
+9. **每个步骤至少一个正向检查**（`visible=True` / `text` / `contains` / `value` / `count>0`）。只写「某物不存在」（`visible=False` / `count=0`）证明不了操作生效：前一步失败了，「不存在」照样成立。否定检查只能跟在本用例已通过的正向检查之后（收集期查步骤、运行期查顺序）。
+10. **短命提示（toast）用 `press(..., expect_toast=True)` + `ev.check_toast`**：AntD message 这类提示只活几秒，「点完等一等再查」一定抓不到。`press` 在点击**之前**装好监听，提示一出现就截图、记下文字；`ev.check_toast` 判定的是这份记录，提示消失了也能判。
 
 ## 三、交付前自查
 

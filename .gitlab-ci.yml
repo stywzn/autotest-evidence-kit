@@ -38,6 +38,7 @@ ai-scope:
           - demo/tests/**/*               # 框架自测
           - ts/**/*                       # TS 版框架（以后重构用）
           - .gitlab-ci.yml
+          - .github/workflows/**/*      # GitHub 流水线
           - AGENTS.md
           - prompts/**/*
         compare_to: refs/heads/main

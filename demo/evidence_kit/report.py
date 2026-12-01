@@ -25,7 +25,7 @@ import shutil
 from pathlib import Path
 
 E = html.escape
-RUN_KIND = {"通过": "pass", "失败": "fail", "出错": "fail", "证据不完整": "warn", "未执行": "skip", "未转化": "pending"}
+RUN_KIND = {"通过": "pass", "失败": "fail", "出错": "fail", "证据不完整": "warn", "未执行": "skip", "未转化": "fail"}
 
 CSS = """
 :root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--line:#e2e5e9;--line2:#eef0f3;--text:#1d2129;--muted:#646a73;--soft:#f7f8fa;
@@ -101,6 +101,9 @@ table.map .t{font:600 11.5px Consolas,monospace;color:var(--muted);margin-right:
 table.map a.fail{color:var(--fail);font-weight:600}
 .steprow .c-text{display:flex;gap:10px;align-items:center}
 .cprow.is-skip .c-text{opacity:.6}
+.cprow.is-click{background:#f7f9ff} .cprow.is-click .cpid{background:var(--accent-bg);color:var(--accent)}
+.cprow.is-toast{background:#fffaf0} .cprow.is-toast .cpid{background:#fef3c7;color:#b45309}
+.cprow.is-data{background:#fdf2f2} .cprow.is-data .cpid{background:#fee2e2;color:#b91c1c}
 .chain{--cols:minmax(320px,1fr) minmax(0,1.55fr);background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
 .chainhead{position:sticky;top:52px;z-index:5;display:grid;grid-template-columns:var(--cols);background:var(--soft);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
 .chainhead div{padding:8px 16px;font-size:12px;font-weight:600;color:var(--muted)}
@@ -336,8 +339,8 @@ function applyFilter() {
   let shown = 0;
   document.querySelectorAll('.overview tbody tr').forEach(tr => {
     const run = tr.dataset.run, rv = tr.dataset.rv;
-    const hit = mode === 'all' || (mode === 'runok' && run === 'pass') || (mode === 'runbad' && run !== 'pass' && run !== 'pending') ||
-      (mode === 'pending' && run === 'pending') || (mode === 'todo' && (rv === 'skip' || rv === 'warn')) ||
+    const hit = mode === 'all' || (mode === 'runok' && run === 'pass') || (mode === 'runbad' && run !== 'pass') ||
+      (mode === 'pending' && tr.dataset.pend === '1') || (mode === 'todo' && (rv === 'skip' || rv === 'warn')) ||
       (mode === 'rvbad' && rv === 'fail') || (mode === 'rvpass' && rv === 'pass');
     tr.hidden = !hit || (q && !tr.textContent.toLowerCase().includes(q));
     if (!tr.hidden) shown++;
@@ -476,7 +479,7 @@ def overview_view(run: dict) -> str:
                 f'<b class="{cls}"{f" id={nid}" if nid else ""}>{n}</b>{label}</button>')
     stats = ('<div class="stats">' + stat("all", len(cases), "用例")
              + '<span class="grp">运行</span>' + stat("runok", run_ok, "通过", "pass")
-             + stat("runbad", run_bad, "未通过", "fail") + stat("pending", pending, "未转化", "pending")
+             + stat("runbad", run_bad + pending, "未通过", "fail") + stat("pending", pending, "其中未转化", "pending")
              + '<span class="grp">审核</span>' + stat("rvpass", 0, "通过", "pass", "c-rvpass")
              + stat("rvbad", 0, "不通过", "fail", "c-rvbad") + stat("todo", 0, "未审", "warn", "c-todo")
              + '<input id="q" placeholder="搜索编号或标题"></div>')
@@ -484,7 +487,7 @@ def overview_view(run: dict) -> str:
     for c in cases:
         took = "—" if c["outcome"] == "未转化" else "%.1fs" % c.get("duration", 0)
         rows.append(
-            f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}">'
+            f'<tr data-id="{E(c["id"])}" data-run="{RUN_KIND.get(c["outcome"], "skip")}" data-pend="{1 if c["outcome"] == "未转化" else 0}">'
             f'<td class="muted">{c.get("pos", "")}</td><td class="id"><a href="#{E(c["id"])}">{E(c["id"])}</a></td>'
             f'<td>{E(c.get("title", ""))}</td><td>{run_chip(c["outcome"])}</td>'
             f'<td class="rv"></td><td class="muted">{took}</td></tr>')
@@ -585,7 +588,7 @@ def pending_view(run: dict, case: dict, index: int) -> str:
     for cp, spec in (case.get("checkpoints") or {}).items():
         s = steps.setdefault(spec["step"], {"action": spec["action"], "cps": [], "from": spec.get("from") or []})
         s["cps"].append(cp)
-    body = f'<div class="callout pending"><b>未转化：</b>{E(case.get("stage", ""))}</div>{_mapping(case, steps, set())}'
+    body = f'<div class="callout fail"><b>未转化，判失败：</b>{E(case.get("stage", ""))}</div>{_mapping(case, steps, set())}'
     return _page(run, case, index, body)
 
 
@@ -615,10 +618,13 @@ def case_view(run: dict, case: dict, index: int) -> str:
             shot = (f'<figure class="shot"><button data-case="{E(cid)}" data-shot="{shot_at[cp]}" title="看大图">'
                     f'<img loading="lazy" data-img="{E(cid)}/{E(cp)}" alt="监测点 {E(cp)} 截图"></button></figure>'
                     if r.get("file") else '<div class="noshot">未执行</div>')
+            kind = r.get("kind", "check")
+            lid, chip = {"click": ("操作", "点击"), "toast": ("提示", "toast"),
+                         "data": ("数据", "数据核对")}.get(kind, (E(cp), "运行"))
             rows.append(
-                f'<article class="cprow is-{k}" id="cp-{E(cid)}-{E(cp)}">'
-                f'<div class="c c-text"><div class="lbl"><span class="cpid">{E(cp)}</span>'
-                f'<span class="chip {k}">运行{E(r["status"])}</span></div>'
+                f'<article class="cprow is-{k}{"" if kind == "check" else f" is-{kind}"}" id="cp-{E(cid)}-{E(cp)}">'
+                f'<div class="c c-text"><div class="lbl"><span class="cpid">{lid}</span>'
+                f'<span class="chip {k}">{chip}{E(r["status"])}</span></div>'
                 f'<div class="expect">{E(r["expect"])}</div>{ra}</div>'
                 f'<div class="c c-shot">{shot}</div></article>')
     chain = (f'<h2>预期与截图</h2><div class="chain"><div class="chainhead"><div>预期</div><div>截图</div></div>'

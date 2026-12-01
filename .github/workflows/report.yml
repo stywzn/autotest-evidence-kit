@@ -4,7 +4,8 @@ name: 证据报告
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ai/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 和 .gitlab-ci.yml 的 ai-scope 作业对齐：AI 的改动约定放在 ai/ 开头的分支上；
+  # 这样的分支改了「只能由人改」的文件，这个作业就失败。GitLab 用 rules:changes，GitHub 没有，用分支名 + git diff。
+  ai-scope:
+    runs-on: ubuntu-latest
+    if: startsWith(github.head_ref || github.ref_name, 'ai/')
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: AI 改动范围检查
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE=$(git merge-base origin/main HEAD)
+          fi
+          changed=$(git diff --name-only "$BASE" HEAD)
+          echo "$changed"
+          bad=$(echo "$changed" | grep -E '^(demo/evidence_kit/|demo/conftest\.py|demo/pytest\.ini|demo/requirements\.txt|demo/cases/conftest\.py|demo/cases/steps\.py|demo/specs/_preconditions\.yaml|demo/suites/|demo/versions\.lock\.yaml|demo/tests/|ts/|\.gitlab-ci\.yml|\.github/workflows/|AGENTS\.md|prompts/)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::ai/ 分支改了只能由人改的文件："
+            echo "$bad"
+            exit 1
+          fi
+
   test:
     runs-on: ubuntu-latest
     env:
@@ -110,6 +135,7 @@ jobs:
           path: demo/site
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     permissions:

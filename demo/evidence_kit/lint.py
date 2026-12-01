@@ -6,8 +6,12 @@
   checkpoint_calls   找出一个用例函数里所有 ev.check* 调用的监测点编号，用来和形式化用例对账
   data_sources_used  找出 ev.check_data 用到的数据源名，用来和登记过的数据源对账
 
-后两类以外的规则都是从真实的假绿里来的：AI 判断「环境不满足」就 return、把失败 try 掉标「不判定」、
-有条件地检查，报告就全绿了。
+步骤层（公共步骤模块）另有 lint_step_module / step_module_files：
+  不许 try/except 吞失败、不许直接 .click()（要走 press，点击留证）、
+  不许「if 元素在不在再决定做不做」（正当分支写注释 # ek: allow-if 原因）。
+
+后四类以外的规则都是从真实的假绿里来的：AI 判断「环境不满足」就 return、把失败 try 掉标「不判定」、
+有条件地检查、在步骤层把操作失败吞掉，报告就全绿了。
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ _CALLS = {
     "sleep": "固定等待会让截图时机不稳，ev.check 自带等待",
 }
 _SKIPS = {"skip", "skipif", "xfail"}
-EV_METHODS = {"check", "check_url", "check_data"}
+EV_METHODS = {"check", "check_url", "check_data", "check_toast"}
 
 
 @lru_cache(maxsize=None)
@@ -118,3 +122,94 @@ def data_sources_used(path: Path, func_name: str) -> tuple[list[tuple[str, int]]
             else:
                 problems.append(f"{path.name}:{node.lineno} 数据源名要写成字面量（ev.check_data 的第二个参数）")
     return used, problems
+
+
+# ---- 步骤层（公共步骤模块）----
+
+_LOCATOR_PROBES = ("count", "is_visible", "is_hidden", "is_enabled", "is_disabled")
+
+
+def step_module_files(path: Path) -> list[Path]:
+    """用例文件 import 的、和用例同目录的步骤模块（from steps import … → 同目录 steps.py）。
+
+    框架、第三方库（evidence_kit / pytest / re …）在同目录下没有对应 .py，自然被跳过。
+    """
+    mods = set()
+    for node in ast.walk(_tree(path)):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mods.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            mods.update(a.name.split(".")[0] for a in node.names)
+    return sorted(p for m in mods if (p := path.parent / f"{m}.py").is_file() and p != path)
+
+
+def lint_step_module(path: Path) -> list[str]:
+    """步骤层写「操作」，操作失败必须让用例失败。这里出的问题都在收集阶段拦下。
+
+    三条规则都来自真实的假绿：步骤层 try/except 把失败吞掉继续走、直接 .click() 不留证据、
+    「if 元素在不在」条件不满足就悄悄跳过这一步。
+    """
+    problems = set()
+    src = path.read_text(encoding="utf-8").splitlines()
+    for node in ast.walk(_tree(path)):
+        where = f"{path.name}:{getattr(node, 'lineno', '?')}"
+        if isinstance(node, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+            for h in node.handlers:
+                swallow = h.type is None or (isinstance(h.type, ast.Name)
+                                             and h.type.id in ("Exception", "BaseException"))
+                empty = h.body and all(
+                    isinstance(s, (ast.Pass, ast.Return, ast.Continue))
+                    or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)) for s in h.body)
+                if swallow and empty:
+                    problems.add(f"{where} 步骤层不许用 try/except 吞掉失败（except 里只有 pass/return/continue）："
+                                 f"操作失败要让用例失败，不能假装没发生继续往下走")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "click"):
+            problems.add(f"{where} 步骤层不许直接 .click()：点击必须走 press()"
+                         f"（点之前框住要点的元素截一张蓝框图，点不到就留红图判失败）")
+        elif isinstance(node, ast.If):
+            probes = [n for n in ast.walk(node.test)
+                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                      and n.func.attr in _LOCATOR_PROBES]
+            if probes:
+                line = src[node.lineno - 1] if 0 < node.lineno <= len(src) else ""
+                if "ek: allow-if" not in line:
+                    problems.add(f"{where} 步骤层不许「看一眼元素再决定做不做」（if 里判断 count/is_visible 等）："
+                                 f"元素不在就是前提没建立，让用例失败；正当分支（比如按机型）"
+                                 f"在这一行行尾写注释 # ek: allow-if 原因")
+    return sorted(problems)
+
+
+def positive_checks(path: Path, func_name: str) -> dict[str, bool]:
+    """每个监测点的检查是正向还是否定。否定 = 只验证「某物不存在」（visible=False / count=0）。
+
+    前一步失败了、页面根本不对，「X 不存在」照样成立——所以每一步至少要有一个正向检查，
+    否定检查只能跟在已通过的正向检查之后（运行期由 evidence.py 判）。
+    """
+    fn = next((n for n in ast.walk(_tree(path))
+               if isinstance(n, ast.FunctionDef) and n.name == func_name), None)
+    if fn is None:
+        return {}
+    result = {}
+    for node in ast.walk(fn):
+        if not _is_ev_call(node):
+            continue
+        cp = node.args[0] if node.args else None
+        if not (isinstance(cp, ast.Constant) and isinstance(cp.value, str)):
+            continue  # 编号不是字面量的问题 checkpoint_calls 已经报了
+        attr = node.func.attr
+        kw = {k.arg: k.value for k in node.keywords}
+        if attr in ("check_url", "check_toast"):
+            positive = True
+        elif attr == "check_data":
+            n = kw.get("count")
+            positive = not (isinstance(n, ast.Constant) and n.value == 0)
+        else:  # check：visible=False / count=0 是否定，其余（text/contains/value/visible=True/count>0）是正向
+            if "visible" in kw:
+                positive = not (isinstance(kw["visible"], ast.Constant) and kw["visible"].value is False)
+            elif "count" in kw:
+                positive = not (isinstance(kw["count"], ast.Constant) and kw["count"].value == 0)
+            else:
+                positive = True
+        result[cp.value] = positive
+    return result

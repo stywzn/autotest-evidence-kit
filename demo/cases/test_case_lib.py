@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from evidence_kit.evidence import press
 from steps import case_row, create_case, query_case_lib
 
 
@@ -27,7 +28,7 @@ def test_create_case(app, ev):
 
 
 @pytest.mark.case("TC-002")
-def test_search(app, ev, seeded_case):
+def test_search(app, seeded_case, ev):
     app.get_by_label("搜索").fill(seeded_case)
     ev.check("1.1", app.locator("#cases tbody tr"), count=1, focus=app.locator("#cases"))
     ev.check("1.2", case_row(app, seeded_case), visible=True)
@@ -40,30 +41,33 @@ def test_home(app, ev):
 
 
 @pytest.mark.case("TC-004")
-def test_delete(app, ev, seeded_case):
-    case_row(app, seeded_case).get_by_role("button", name="删除").click()
+def test_delete(app, seeded_case, ev):
+    press(case_row(app, seeded_case).get_by_role("button", name="删除"), "删除")
     ev.check("1.1", app.locator("#confirm-text"), contains=seeded_case)
 
-    app.get_by_role("button", name="确认删除").click()
-    ev.check("2.1", case_row(app, seeded_case), visible=False, focus=app.locator("#cases"))
+    # 「已删除」提示只活 3 秒：press 在点击瞬间把它截下来、记下文字，toast 消失了也能判
+    press(app.get_by_role("button", name="确认删除"), "确认删除", expect_toast=True)
+    ev.check_toast("2.1", contains="已删除")
+    ev.check("2.2", case_row(app, seeded_case), visible=False, focus=app.locator("#cases"))
 
-    ev.check_data("3.1", "用例库查询结果", query_case_lib(app),
+    ev.check_data("3.1", "用例库查询结果", query_case_lib(app), lambda c: True, count=3)
+    ev.check_data("3.2", "用例库查询结果", query_case_lib(app),
                   lambda c: c["name"] == seeded_case, count=0)
 
 
 @pytest.mark.case("TC-005")
 def test_open_detail(app, ev):
-    app.get_by_role("link", name="登录-正确密码").click()
+    press(app.get_by_role("link", name="登录-正确密码"), "登录-正确密码")
     ev.check_url("1.1", app, re.compile(r"#/case/101$"), focus=app.locator("#detail"))
     ev.check("1.2", app.locator("#detail-name"), text="登录-正确密码")
 
 
 @pytest.mark.case("TC-006")
-def test_cancel_delete(app, ev, seeded_case):
-    case_row(app, seeded_case).get_by_role("button", name="删除").click()
+def test_cancel_delete(app, seeded_case, ev):
+    press(case_row(app, seeded_case).get_by_role("button", name="删除"), "删除")
     ev.check("1.1", app.locator("#confirm"), visible=True)
 
-    app.get_by_role("button", name="取消").click()
+    press(app.get_by_role("button", name="取消"), "取消")
     ev.check("2.1", app.locator("#confirm"), visible=False, focus=app.locator("#cases"))
     ev.check("2.2", case_row(app, seeded_case), visible=True)
 
@@ -73,7 +77,7 @@ def test_cancel_delete(app, ev, seeded_case):
 
 @pytest.mark.case("TC-007")
 def test_empty_name(app, ev):
-    app.get_by_role("button", name="保存").click()
+    press(app.get_by_role("button", name="保存"), "保存")
     ev.check("1.1", app.get_by_role("status"), text="用例名不能为空")
 
     ev.check_data("2.1", "用例库查询结果", query_case_lib(app),
